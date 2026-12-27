@@ -33,6 +33,9 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     env:
+      # setup-node replaces an empty token with a placeholder, so test the secrets themselves.
+      HAS_NPM_TOKEN: ${{ secrets.NPM_TOKEN != '' }}
+      HAS_CARGO_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN != '' }}
       NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
       CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
     steps:
@@ -45,10 +48,11 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - run: gh release create "$GITHUB_REF_NAME" dist/* --generate-notes
+      # Re-running the job must not fail because the release already exists.
+      - run: gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" dist/* --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
-      - if: env.NODE_AUTH_TOKEN != ''
+      - if: env.HAS_NPM_TOKEN == 'true'
         run: node npm/publish.mjs "${GITHUB_REF_NAME#v}" dist
-      - if: env.CARGO_REGISTRY_TOKEN != ''
+      - if: env.HAS_CARGO_TOKEN == 'true'
         run: cargo publish --locked
