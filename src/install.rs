@@ -286,6 +286,19 @@ fn config_variables() -> impl Iterator<Item = (&'static str, String)> {
         .filter_map(|name| Some((name, std::env::var(name).ok()?)))
 }
 
+/// The config folders written into a LaunchAgent.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn remembered_variables(plist: &str) -> Vec<(&'static str, String)> {
+    ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "HERMES_HOME", "CLIPBOARD_GUARD_HOME"]
+        .into_iter()
+        .filter_map(|name| {
+            let (_, after) = plist.split_once(&format!("<key>{name}</key><string>"))?;
+            let value = after.split_once("</string>")?.0;
+            Some((name, value.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")))
+        })
+        .collect()
+}
+
 /// One argument of a desktop entry's Exec line.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn exec_quote(value: &str) -> String {
@@ -456,6 +469,12 @@ fn watcher(install: bool) -> io::Result<String> {
         return Err(io::Error::other("there is no icon or clipboard warning for this system"));
     }
     let path = login_item();
+    // Opened from Finder there is no shell to take them from: the old login item has them.
+    for (name, value) in remembered_variables(&std::fs::read_to_string(&path).unwrap_or_default()) {
+        if std::env::var_os(name).is_none() {
+            std::env::set_var(name, value);
+        }
+    }
     // SAFETY: getuid cannot fail.
     let domain = format!("gui/{}", unsafe { libc::getuid() });
     let launchctl = |args: &[&str]| {
@@ -613,6 +632,13 @@ mod tests {
         assert_eq!(root["hooks"]["PreToolUse"].as_array().unwrap().len(), 2);
         edit_hooks(&mut root, CLAUDE_EVENTS, None).unwrap();
         assert_eq!(root, original);
+    }
+
+    #[test]
+    fn config_folders_are_read_back_from_the_login_item() {
+        let plist = "<dict><key>CODEX_HOME</key><string>/a &amp; b</string></dict>";
+        assert_eq!(remembered_variables(plist), [("CODEX_HOME", "/a & b".to_string())]);
+        assert!(remembered_variables("").is_empty());
     }
 
     #[test]

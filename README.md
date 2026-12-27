@@ -63,7 +63,7 @@ It backs up any settings file before changing it (`*.bak-clipboard-guard-*`, rea
 ### Upgrading from 0.1.x
 
 - **Command line:** `clipboard-guard update`, or **Update now** in the panel. On Linux, then run `clipboard-guard install watcher` once.
-- **Moving to the macOS app:** install it as above and open it. Accept the offer to set up the tools that still use your old copy, or choose **Set Up AI Tools…** in the menu. Remove the old program only after that.
+- **Moving to the macOS app:** install it as above and open it. Accept the offer to set up the tools that still use your old copy, or choose **Set Up AI Tools…** in the menu. Remove the old program only after that, and **do not run `clipboard-guard uninstall`** for it: that would remove the app's setup too. Delete only the old program (`rm ~/.local/bin/clipboard-guard`, `cargo uninstall clipboard-guard` or `brew uninstall clipboard-guard`).
 
 Restart open harness sessions afterwards. If you are told that the Codex hooks changed, run `/hooks` in Codex.
 
@@ -91,7 +91,7 @@ In Claude Code, Codex and the others, a secret you type can still be saved in lo
 
 High-level secrets are also found when they are Base64-encoded, or split with invisible characters or written with look-alike or full-width letters.
 
-A value is **random-looking** when it has at least 16 characters with letters and digits, high entropy, and does not read as words, a path, a UUID or a placeholder. Expect an occasional false block, for example on a made-up key in test data. Turning a value into a placeholder such as `<key>` or `your-key` avoids it.
+A value is **random-looking** when it has at least 16 characters with letters and digits, high entropy, and does not read as words, a path, a UUID or a placeholder. In a value with spaces, one of its words has to qualify by itself. Expect an occasional false block, for example on a made-up key in test data. Turning a value into a placeholder such as `<key>` or `your-key` avoids it.
 
 The rules follow published work on where secret scanners fail: [a comparison of scanners](https://arxiv.org/abs/2307.00714) (generic patterns cause false alarms, thin rule sets cause misses), [SecretSifter](https://arxiv.org/abs/2611.28168) (entropy plus noise filters), [Polaris-Mist](https://arxiv.org/abs/2612.00074) (look-alike and invisible characters) and [studies](https://arxiv.org/abs/2604.03070) [of encoded leaks](https://arxiv.org/abs/2606.04141). `python3 tests/corpus.py` measures them on generated fake secrets and harmless look-alikes.
 

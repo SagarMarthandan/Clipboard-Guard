@@ -24,7 +24,7 @@ All notable changes to Clipboard Guard, newest first. Versions follow [semantic 
 ### Changed
 
 - Secret names now include `access_key`, `private_key`, `auth_key` and `credential`.
-- A quoted value is redacted up to its closing quote, including spaces, commas and semicolons.
+- A quoted value is redacted up to its closing quote, including spaces, commas, semicolons and escaped quotes.
 - Updating an installed app replaces the whole app.
 - The install script also starts the tray icon on Linux.
 
@@ -32,7 +32,6 @@ All notable changes to Clipboard Guard, newest first. Versions follow [semantic 
 
 - A key could be left visible in a URL query string, or a password after `token=undefined&`.
 - Part of a password could stay visible in a URL when the password held `@`.
-- Telegram bot tokens inside API addresses were missed.
 - Base64 text without line breaks, such as an encoded `.env` file, was treated as binary and not scanned.
 - Only one menu bar icon can run at a time.
 

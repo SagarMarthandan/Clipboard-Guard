@@ -46,7 +46,7 @@ struct Rule {
     retry: bool,
     /// The match must not be the tail of a longer word.
     token: bool,
-    /// The value ends where the next URL query parameter starts.
+    /// The pattern finds only the start of an unquoted value.
     query: bool,
 }
 
@@ -204,9 +204,12 @@ fn rules() -> &'static [Rule] {
                 .group(1)
                 .accept(|_, m, start, end| is_random(&m[1]).then_some(end - start)),
             rule("url-password", "URL with a password", High, &["://"],
-                r#"[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@'"]*:([^/\s'"?#]+)@"#)
+                r#"[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@'"]*:([^/\s'"?#]+|[^/\s'"@]+)@"#)
                 .group(1)
-                .accept(|_, m, start, end| (!is_url_placeholder(&m[1])).then_some(end - start)),
+                .accept(|_, m, start, end| {
+                    let port = m[1].split_once(['?', '#']).is_some_and(|(before, _)| before.bytes().all(|b| b.is_ascii_digit()));
+                    (!port && !is_url_placeholder(&m[1])).then_some(end - start)
+                }),
             rule("card-number", "card number", High, &[], r"[0-9](?:[ -]?[0-9]){12,18}")
                 .accept(|text, _, start, end| {
                     let mut before = text[..start].chars().rev();
@@ -304,15 +307,22 @@ const NAMES: &str = concat!(
     r#"access[_-]?key|private[_-]?key|auth[_-]?key|credential)["']?[ \t]*(?::=|=>|[:=])[ \t]*"#
 );
 /// A quoted value may hold spaces, commas and semicolons: all of it up to the quote is the value.
-const QUOTED_DOUBLE: &str = r#"(")([^\s"][^"\r\n]{5,})"#;
-const QUOTED_SINGLE: &str = r#"(')([^\s'][^'\r\n]{5,})"#;
-const UNQUOTED: &str = r#"()([^\s"',;]{6,})"#;
+const QUOTED_DOUBLE: &str = r#"(")([^\s"\\](?:\\.|[^"\\\r\n]){5,})"#;
+const QUOTED_SINGLE: &str = r#"(')([^\s'\\](?:\\.|[^'\\\r\n]){5,})"#;
+/// Only the first character: `value_end` reads the rest.
+const UNQUOTED: &str = r#"()([^\s"',;])"#;
 
-/// Where the next URL query parameter starts, as in "1&api_key=...". A lone `&` belongs to the value.
-fn next_parameter(value: &str) -> Option<usize> {
-    static PARAMETER: OnceLock<Regex> = OnceLock::new();
-    let parameter = PARAMETER.get_or_init(|| Regex::new(r"&[A-Za-z0-9_.\[\]-]{1,40}=").expect("built-in pattern"));
-    parameter.find(value).map(|m| m.start())
+/// Where an unquoted value starting at `start` ends: at a space, quote, comma or semicolon,
+/// or where the next URL query parameter starts, as in "1&api_key=...". A lone `&` belongs to it.
+fn value_end(text: &str, start: usize) -> usize {
+    let parameter = |rest: &str| {
+        let name = rest.bytes().take(41).take_while(|b| b.is_ascii_alphanumeric() || b"_.[]-".contains(b)).count();
+        (1..=40).contains(&name) && rest.as_bytes().get(name) == Some(&b'=')
+    };
+    text[start..]
+        .char_indices()
+        .find(|&(i, c)| c.is_whitespace() || "\"',;".contains(c) || (c == '&' && parameter(&text[start + i + 1..])))
+        .map_or(text.len(), |(i, _)| start + i)
 }
 
 /// Bits per character (Shannon).
@@ -340,6 +350,9 @@ fn mostly_words(value: &str) -> bool {
 
 /// Looks like a generated key, not like a name, path, identifier or placeholder.
 fn is_random(value: &str) -> bool {
+    if value.contains(char::is_whitespace) {
+        return !is_placeholder(value) && value.split_whitespace().any(is_random);
+    }
     if value.len() < 16 || !value.is_ascii() || is_placeholder(value) || is_uuid(value) || value.contains("://")
         || ["/", "./", "../", "~/"].iter().any(|path| value.starts_with(path))
         || !value.bytes().any(|b| b.is_ascii_digit()) || !value.bytes().any(|b| b.is_ascii_alphabetic())
@@ -524,19 +537,19 @@ fn matches(text: &str, allow: &Allowlist) -> Vec<Finding> {
             let Some(m) = rule.regex.captures_at(text, at) else { break };
             let whole = m.get(0).expect("match");
             let part = m.get(rule.group).unwrap_or(whole);
-            let cut = rule.query.then(|| next_parameter(part.as_str())).flatten().map(|i| part.start() + i);
+            let part_end = if rule.query { value_end(text, part.start()) } else { part.end() };
             let length = if rule.token && !starts_token(text, part.start()) {
                 None
             } else {
-                (rule.accept)(text, &m, part.start(), cut.unwrap_or(part.end()))
+                (rule.accept)(text, &m, part.start(), part_end)
             };
             let found = length.filter(|len| !allow.contains(&text[part.start()..part.start() + len], rule.id));
             if let Some(len) = found {
                 all.push(Finding { rule: rule.id, name: rule.name, level: rule.level, start: part.start(), end: part.start() + len });
             }
-            at = if let Some(cut) = cut.filter(|c| *c > at) {
-                // The parameters after it are looked at on their own.
-                cut
+            at = if rule.query {
+                // What follows the value, such as the next parameter, is looked at on its own.
+                part_end.max(whole.end())
             } else if let (Some(len), true) = (length, rule.retry) {
                 // A second card or IBAN may start inside what the pattern over-matched.
                 part.start() + len
@@ -589,6 +602,14 @@ mod tests {
     }
 
     #[test]
+    fn repeated_parameters_are_scanned_in_one_pass() {
+        let text = "token=abc123&".repeat(80_000);
+        let started = std::time::Instant::now();
+        scan(&text, &Allowlist::default());
+        assert!(started.elapsed().as_secs() < 3, "{:?}", started.elapsed());
+    }
+
+    #[test]
     fn nothing_is_left_of_secrets_in_awkward_places() {
         let key = ["Zq8Lm2Np5Rs7", "Tv9Wx3Yb"].concat();
         let cases = [
@@ -598,6 +619,11 @@ mod tests {
             (format!("api_key={key}&x{key}"), "api_key=*".to_string()),
             (format!("API_SECRET=\"{key},Yb7;Hn Q4\""), "API_SECRET=\"*\"".to_string()),
             (format!("bot123456789:{}/getMe", ["AA", &"b7".repeat(16), "c"].concat()), "bot*/getMe".to_string()),
+            (format!("postgres://admin:{}@localhost/app", "Pa#ss?9x"), "postgres://admin:*@localhost/app".to_string()),
+            ("http://localhost:8080?to=someone@localhost".to_string(), "http://localhost:8080?to=someone@localhost".to_string()),
+            (format!("{{\"password\": \"{}\\\"{}\"}}", "Zq8Lm2Np5Rs7", "Tv9Wx3Yb"), "{\"password\": \"*\"}".to_string()),
+            ("\"password\": \"Must be 8-64 characters with 1 digit\"".to_string(), "\"password\": \"Must be 8-64 characters with 1 digit\"".to_string()),
+            ("token: \"expired on 2026-12-27, please log in again\"".to_string(), "token: \"expired on 2026-12-27, please log in again\"".to_string()),
             (format!("postgres://admin:{}@Secret9@localhost/x", "pw1"), "postgres://admin:*@localhost/x".to_string()),
         ];
         for (text, expected) in cases {
