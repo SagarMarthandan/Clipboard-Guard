@@ -4,6 +4,16 @@ Keeps secrets and personal data out of AI coding harnesses on macOS and Linux. I
 
 Scanning is local: no LLM, no network. The same text and rules always give the same verdict, and clipboard content is never written to disk or logs. The only thing that goes online is the [update check](#updates).
 
+**[Install](#install)** · [What it detects](#what-it-detects) · [Menu](#menu-bar-and-tray-icon) · [Updates](#updates) · [Security](#security) · [Changelog](CHANGELOG.md)
+
+## New in 2.0
+
+- A macOS app with a `.dmg` installer, and an application menu entry on Linux.
+- Many more key formats, and random-looking passwords and tokens are now blocked, not only warned about.
+- Secrets hidden with Base64, invisible characters or look-alike letters are found.
+
+Everything else, version by version, is in the [changelog](CHANGELOG.md).
+
 ## Install
 
 ### macOS app
@@ -49,6 +59,13 @@ clipboard-guard status
 It backs up any settings file before changing it (`*.bak-clipboard-guard-*`, readable only by you). Those copies can contain tokens from your settings, so delete them once you are happy.
 
 > **Run `clipboard-guard uninstall`, or choose Uninstall… in the menu, before removing the program.** The Claude Code hooks block your prompt if the program is missing.
+
+### Upgrading from 0.1.x
+
+- **Command line:** `clipboard-guard update`, or **Update now** in the panel. On Linux, then run `clipboard-guard install watcher` once.
+- **Moving to the macOS app:** install it as above and open it. Accept the offer to set up the tools that still use your old copy, or choose **Set Up AI Tools…** in the menu. Remove the old program only after that.
+
+Restart open harness sessions afterwards. If you are told that the Codex hooks changed, run `/hooks` in Codex.
 
 ## What each harness gets
 
@@ -140,7 +157,7 @@ A tool that reads your clipboard in the background should be easy to check.
 | The update check sends nothing about you or your clipboard | It requests one GitHub address. GitHub sees your IP address, as for any download |
 | Starts only `launchctl`, `curl`, `tar`, itself, and `osascript` for the app's start-up error dialog | Search `src/` for `Command::new` |
 | Runs as your user. No administrator rights, no Accessibility permission | `src/install.rs` |
-| Clipboard text is never saved or logged. Stored: alert counts, the pause time, an empty marker file, the update on/off switch, the tray's process number (Linux), and salted hashes of values you allow | Look in `~/.config/clipboard-guard` and `~/Library/Logs/clipboard-guard.log` |
+| Clipboard text is never saved or logged. Stored: alert counts, the pause time, two marker files (first-launch question asked, and a Claude setting that was added), the update on/off switch, the icon's process number, and salted hashes of values you allow | Look in `~/.config/clipboard-guard` and `~/Library/Logs/clipboard-guard.log` |
 | Small dependency set, locked to exact versions (the Linux tray adds a D-Bus library and its dependencies) | `Cargo.toml`, `Cargo.lock` |
 
 The panel shows the first four and last two characters of most findings, so you can tell which one it is. Passwords and private keys show nothing.
@@ -197,6 +214,10 @@ python3 tests/corpus.py
 python3 tests/test_scan.py
 node tests/test_adapters.mjs
 ```
+
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md) for every version since 0.1.0.
 
 ## License
 
