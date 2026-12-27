@@ -75,3 +75,7 @@ node tests/test_paste_guard.mjs   # only with the pi extension installed
 - Clipboard history apps may already hold a copy after you clear it.
 
 Design notes are in [`PLAN.md`](PLAN.md).
+
+## License
+
+[MIT](LICENSE)
