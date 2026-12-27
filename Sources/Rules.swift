@@ -42,7 +42,8 @@ private let rules: [Rule] = [
          #"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|$)"#,
          anchors: ["PRIVATE KEY"]),
     Rule("jwt", "JWT / identity token", .high,
-         #"eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"#, anchors: ["eyJ"]),
+         #"(?<![A-Za-z0-9_-])(?>[A-Za-z0-9_-]*?(?=eyJ))(eyJ[A-Za-z0-9_-]{8,}+\.eyJ[A-Za-z0-9_-]{8,}+\.[A-Za-z0-9_-]{8,}+)"#,
+         anchors: ["eyJ"], group: 1),
     Rule("apple-token", "Apple access or refresh token", .high,
          #"\b[ar][0-9a-f]{20,}\.\d+\.[a-z]+\.[A-Za-z0-9_-]{10,}"#),
     Rule("apple-user-id", "Apple user ID", .high, #"\b\d{6}\.[0-9a-f]{32}\.\d{4}\b"#),
@@ -63,7 +64,7 @@ private let rules: [Rule] = [
          anchors: ["AIza", "ya29.", "GOCSPX-"]),
     Rule("url-password", "URL with a password", .high,
          #"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]{0,30}://[^/\s:@'"]*:([^/\s@'"]+)@"#,
-         anchors: ["://"], group: 1, accept: { value, _, _ in !isPlaceholder(value) }),
+         anchors: ["://"], group: 1, accept: { value, _, _ in !isURLPlaceholder(value) }),
     Rule("card-number", "card number", .high, #"(?<![\w.-])(?<!\d[ -])\d(?:[ -]?\d){12,18}(?![\w-]|\.\d)"#,
          accept: { value, _, _ in isCardNumber(value) }),
     Rule("iban", "IBAN", .high, #"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]){11,30}"#, accept: { _, _, _ in true }),
@@ -86,11 +87,18 @@ private let rules: [Rule] = [
          #"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}\b"#,
          anchors: ["@"], accept: { value, _, _ in isPersonalEmail(value) }),
     Rule("phone", "phone number", .medium,
-         #"(?<![\w+.-])(?:\+[1-9]\d{0,2}(?:[ ./-]?\(?\d+\)?){2,6}|01[5-7]\d[ /-]?\d{3,4}[ -]?\d{3,5}|\(\d{3}\) ?\d{3}-\d{4})(?![\w-])"#,
+         #"(?<![\w+.-])(?:\+[1-9]\d*+(?:[ ./()-]{1,2}\d++){0,6}+|01[5-7]\d[ /-]?\d{3,4}[ -]?\d{3,5}|\(\d{3}\) ?\d{3}-\d{4})(?![\w-])"#,
          anchors: ["+", "01", "("], accept: { value, _, _ in (9...15).contains(value.filter(\.isNumber).count) }),
     Rule("german-tax-id", "German tax ID", .medium, #"(?<![\w.+-])[1-9]\d ?\d{3} ?\d{3} ?\d{3}(?![\w-]|\.\d)"#,
          accept: { value, _, _ in isGermanTaxID(value) }),
 ]
+
+/// A password inside a URL is rarely code, so only exact placeholders are skipped.
+private func isURLPlaceholder(_ value: String) -> Bool {
+    let v = value.lowercased()
+    if let first = v.first, "$<{%*".contains(first) { return true }
+    return Set(v).count <= 2 || v.contains("redacted") || ["password", "changeme", "secret", "example", "dummy"].contains(v)
+}
 
 private func isPlaceholder(_ value: String) -> Bool {
     let v = value.lowercased()

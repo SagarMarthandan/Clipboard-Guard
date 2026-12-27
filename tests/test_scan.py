@@ -39,8 +39,8 @@ CASES = {
     "anthropic-key": ("high", [j("sk-", "ant-api03-", A)], ["sk-ant-short"]),
     "openai-key": ("high", [j("sk-", "proj-", A, A), j("sk-", A)], ["sk-this-is-a-long-css-class-name-for-a-skeleton", "task-" + A]),
     "google-key": ("high", [j("AI", "za", A, "abc"), j("ya", "29.", A), j("GOC", "SPX-", A)], ["AIzaShort"]),
-    "url-password": ("high", [j("postgres://admin:", "s3cr3tpw", "@db.internal/app")],
-                     ["postgres://user:${DB_PASS}@host/db", "https://example.com:8080/a@b", j("postgres://u:", "password", "@localhost")]),
+    "url-password": ("high", [j("postgres://admin:", "s3cr3tpw", "@db.internal/app"), j("mysql://root:", "secretX9(a)", "@10.0.0.5/db")],
+                     ["postgres://user:${DB_PASS}@host/db", "https://example.com:8080/a@b", j("redis://u:", "***", "@h"), j("postgres://u:", "password", "@localhost")]),
     "card-number": ("high", [j("4111 1111 ", "1111 1111"), j("55555555", "55554444"), j("3782-822463-", "10005")],
                     ["4111 1111 1111 1112", "1700000000000", "0000000000000000", "v4111111111111111", "DE89 3704 0044 0532 0130 01"]),
     "iban": ("high", [j("DE89 3704 0044 ", "0532 0130 00"), j("GB82WEST", "12345698765432")],
@@ -51,7 +51,7 @@ CASES = {
     "aws-secret-key": ("medium", [j("aws_secret_access_key = ", A, "abcdEFGH")], [j("commit ", A, "abcdEFGH")]),
     "password-hash": ("medium", [j("$2b", "$12$", A, A[:21])], ["$2b$12$short", "$20 and $2"]),
     "email": ("medium", [j("jane.doe", "@", "company.de")], ["git@github.com:a/b.git", "a@example.com", "icon@2x.png", "@Override"]),
-    "phone": ("medium", [j("+49 170 ", "1234567"), j("0170 ", "1234567"), j("(415) ", "555-0132")],
+    "phone": ("medium", [j("+49 170 ", "1234567"), j("+49170", "1234567"), j("+49 (0)170 ", "1234567"), j("+1 (415) ", "555-0132"), j("0170 ", "1234567"), j("(415) ", "555-0132")],
               ["+1 -1", "2026-12-27", "192.168.178.100", "+12345"]),
     "german-tax-id": ("medium", [j("8609574", "2719"), j("86 095 ", "742 719")], ["86095742718", "12345678901"]),
 }
@@ -97,6 +97,23 @@ class Rules(unittest.TestCase):
         best = min(self.timed(text) for _ in range(3))
         print(f"\n1 MB scan: {best * 1000:.0f} ms")
         self.assertLess(best, 0.1)
+
+    def test_hostile_input_stays_fast(self):
+        # A scan that outlasts the hook timeout would let the text through.
+        units = ["eyJ", "eyJaaaaaaaa.eyJ", "1", "1 ", "+1", "+1(1)", "a.", "a@a.", "a://:", "token=",
+                 "-----BEGIN ", "xoxb-", "sk-", "r0123456789abcdef0123.", " "]
+        for unit in units:
+            for prefix in ("", "+1", "password:", "eyJ"):
+                text = prefix + unit * (200_000 // len(unit)) + "a"
+                with self.subTest(unit=unit, prefix=prefix):
+                    self.assertLess(self.timed(text), 0.5)
+
+    def test_failed_tool_call_warns(self):
+        key = j("AKIA", "ABCDEFGH12345678")
+        reply = hook("PostToolUseFailure", error="Exit code 1\n" + key)
+        self.assertIn("AWS access key", reply["systemMessage"])
+        self.assertNotIn(key, json.dumps(reply))
+        self.assertIsNone(hook("PostToolUseFailure", error="Exit code 1"))
 
     def timed(self, text):
         start = time.perf_counter()

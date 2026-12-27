@@ -55,6 +55,11 @@ func hookReply(_ input: [String: Any], allow: Allowlist) -> [String: Any]? {
             "hookSpecificOutput": ["hookEventName": "PostToolUse", "updatedToolOutput": redacted],
         ]
 
+    case "PostToolUseFailure":
+        // Claude Code can't replace the output of a failed tool call, so all we can do is say so.
+        let high = names(scan(input["error"] as? String ?? "", allow: allow), .high)
+        return high.isEmpty ? nil : ["systemMessage": "A failed tool call showed the model: \(high). Consider replacing it."]
+
     case "PreToolUse":
         // The model only sees the marker, so writing it back would destroy the real secret.
         let tool = input["tool_input"] as? [String: Any] ?? [:]

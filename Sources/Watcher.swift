@@ -54,7 +54,8 @@ final class Watcher: NSObject {
         let partial = text.utf16.count > scanLimit
         if partial { text = (text as NSString).substring(to: scanLimit) }
         let findings = scan(text, allow: Allowlist.load())
-        guard !findings.isEmpty else { return nil }
+        // A clean first part says nothing about the rest, so a partial scan is reported too.
+        guard !findings.isEmpty || partial else { return nil }
 
         let sorted = findings.sorted { ($0.level == .high ? 0 : 1) < ($1.level == .high ? 0 : 1) }
         var lines = sorted.prefix(4).map { finding in
@@ -79,9 +80,12 @@ final class Watcher: NSObject {
         panelFromSwitch = fromSwitch
         countAlert(rules: alert.rules)
 
-        var text = alert.lines.joined(separator: "\n")
-        if alert.partial { text += "\nLarge clipboard: only the first 1 MB was scanned." }
-        let title = NSTextField(labelWithString: alert.high ? "⚠️ Secret on the clipboard" : "Personal data on the clipboard")
+        var lines = alert.lines
+        if alert.partial { lines.append("Large clipboard: only the first 1 MB was scanned.") }
+        let text = lines.joined(separator: "\n")
+        let heading = alert.high ? "⚠️ Secret on the clipboard"
+            : alert.rules.isEmpty ? "Clipboard not fully checked" : "Personal data on the clipboard"
+        let title = NSTextField(labelWithString: heading)
         title.font = .boldSystemFont(ofSize: 14)
         let body = NSTextField(wrappingLabelWithString: text)
         body.preferredMaxLayoutWidth = 320
