@@ -6,6 +6,24 @@ Scanning is local: no LLM, no network. The same text and rules always give the s
 
 ## Install
 
+### macOS app
+
+1. Download **Clipboard-Guard.dmg** from the [latest release](https://github.com/SagarMarthandan/Clipboard-Guard/releases/latest), open it and drag **Clipboard Guard** onto **Applications**.
+2. Open it from Applications. The app is **not notarized by Apple** (that needs a paid developer account), so macOS refuses the first time. Go to **System Settings > Privacy & Security**, scroll down and click **Open Anyway**.
+3. The icon appears in the menu bar. It asks before it changes the settings of any AI tool.
+
+Opening the app again brings the icon back after **Quit**. To remove it, choose **Uninstall…** in the menu **before** moving the app to the Bin.
+
+### Linux
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/SagarMarthandan/Clipboard-Guard/main/install.sh | sh
+```
+
+This adds **Clipboard Guard** to your application menu, with its icon, and starts the tray icon. Set up your AI tools from the tray menu, or with `clipboard-guard install`.
+
+### Command line (macOS and Linux)
+
 Pick one:
 
 ```sh
@@ -51,15 +69,23 @@ In Claude Code, Codex and the others, a secret you type can still be saved in lo
 
 | Level | Examples | Behaviour |
 |---|---|---|
-| High | Private keys, JWTs, AWS / GitHub / GitLab / Slack / Stripe / OpenAI / Anthropic / Google / Apple tokens and keys, URLs with passwords, card numbers, IBANs; password-manager items (clipboard only) | Blocked or redacted; clipboard warns on copy and on switching apps |
-| Medium | `password=` assignments, password hashes, emails, phone numbers, German tax IDs | Never blocked or redacted. You are warned about your own prompts and the clipboard, not about tool output |
+| High | Private keys, JWTs; keys and tokens from AWS, GitHub, GitLab, Slack, Stripe, OpenAI, Anthropic, Google, Apple, Azure, npm, PyPI, Hugging Face, SendGrid, Shopify, DigitalOcean and others; `Authorization` headers; random-looking values after names such as `password=` or `API_KEY:`; URLs with passwords, card numbers, IBANs; password-manager items (clipboard only) | Blocked or redacted; clipboard warns on copy and on switching apps |
+| Medium | Other `password=` assignments, password hashes, emails, phone numbers, German tax IDs | Never blocked or redacted. You are warned about your own prompts and the clipboard, not about tool output |
+
+High-level secrets are also found when they are Base64-encoded, or split with invisible characters or written with look-alike or full-width letters.
+
+A value is **random-looking** when it has at least 16 characters with letters and digits, high entropy, and does not read as words, a path, a UUID or a placeholder. Expect an occasional false block, for example on a made-up key in test data. Turning a value into a placeholder such as `<key>` or `your-key` avoids it.
+
+The rules follow published work on where secret scanners fail: [a comparison of scanners](https://arxiv.org/abs/2307.00714) (generic patterns cause false alarms, thin rule sets cause misses), [SecretSifter](https://arxiv.org/abs/2611.28168) (entropy plus noise filters), [Polaris-Mist](https://arxiv.org/abs/2612.00074) (look-alike and invisible characters) and [studies](https://arxiv.org/abs/2604.03070) [of encoded leaks](https://arxiv.org/abs/2606.04141). `python3 tests/corpus.py` measures them on generated fake secrets and harmless look-alikes.
 
 ## Menu bar and tray icon
 
-`clipboard-guard install watcher` adds the icon and starts it at login.
+The macOS app, the Linux install script and `clipboard-guard install watcher` add the icon and start it at login.
 
 | Menu | macOS (menu bar) | Linux (tray) |
 |---|---|---|
+| Set up your AI tools | Yes | Yes |
+| Uninstall | Yes | `clipboard-guard uninstall` |
 | Pause or resume clipboard warnings (10 minutes, 1 hour, 8 hours, until resumed) | Yes | No clipboard warning on Linux |
 | Alert counts | Yes | No clipboard warning on Linux |
 | Which harnesses are set up | | Yes |
@@ -68,7 +94,7 @@ In Claude Code, Codex and the others, a secret you type can still be saved in lo
 
 The icon is dimmed while warnings are paused. Pausing never switches off blocking or redaction in your harnesses. After **Quit**, the icon comes back at your next login, or right away with `clipboard-guard install watcher`.
 
-On Linux the icon needs a desktop with StatusNotifierItem support, such as KDE Plasma. GNOME needs the [AppIndicator extension](https://extensions.gnome.org/extension/615/appindicator-support/). It has been tested against a stand-in tray host on a real D-Bus session, **not yet on a real desktop**. If you already had Clipboard Guard, run `clipboard-guard install watcher` once to add it.
+On Linux the icon needs a desktop with StatusNotifierItem support, such as KDE Plasma. GNOME needs the [AppIndicator extension](https://extensions.gnome.org/extension/615/appindicator-support/). It has been tested against a stand-in tray host on a real D-Bus session, **not yet on a real desktop**. If you already had Clipboard Guard on Linux, run `clipboard-guard install watcher` once to add the icon and the application menu entry.
 
 ## Clipboard warning (macOS)
 

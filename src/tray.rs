@@ -1,13 +1,10 @@
 //! Linux tray icon (StatusNotifierItem): what is set up, updates and Quit. There is no clipboard
 //! warning on Linux, so there is nothing to pause or count.
-use crate::state::{directory, set_update_checks, update_checks_enabled};
+use crate::state::{holder, set_update_checks, single_instance, update_checks_enabled};
 use crate::{install, update};
 use ksni::blocking::TrayMethods;
 use ksni::menu::{CheckmarkItem, MenuItem, StandardItem};
-use std::fs::File;
-use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::io;
 use std::os::unix::process::CommandExt;
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
@@ -15,11 +12,13 @@ use std::time::{Duration, Instant};
 /// 48x48, one byte of opacity per pixel.
 const ALPHA: &[u8] = include_bytes!("../assets/menubar.alpha");
 const DAY: Duration = Duration::from_secs(86_400);
+const LOCK: &str = "tray.lock";
 
 enum Command {
     Check,
     Install,
     ToggleDaily,
+    SetUp,
     Quit,
 }
 
@@ -33,6 +32,8 @@ struct Tray {
     todo: Option<String>,
     daily: bool,
     busy: bool,
+    /// Harnesses found on this machine but not set up yet.
+    missing: String,
 }
 
 /// A single underscore marks a shortcut letter.
@@ -85,6 +86,9 @@ impl ksni::Tray for Tray {
             items.push(StandardItem { label, activate, ..Default::default() }.into());
         }
         items.push(MenuItem::Separator);
+        if !self.missing.is_empty() {
+            items.push(action(format!("Set up: {}", self.missing), !self.busy, || Command::SetUp));
+        }
         items.push(match &self.offer {
             Some(version) => action(format!("Update to {version}"), !self.busy, || Command::Install),
             None => action("Check for Updates", !self.busy, || Command::Check),
@@ -118,18 +122,6 @@ fn harnesses() -> String {
     }
 }
 
-fn lock_file() -> io::Result<File> {
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(directory())?;
-    std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).mode(0o600)
-        .open(directory().join("tray.lock"))
-}
-
-/// False if another tray holds it. The lock goes away with the process, so it is never stale.
-fn lock(file: &File) -> bool {
-    // SAFETY: flock on a descriptor this function borrows.
-    unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 }
-}
-
 /// True if this process number still belongs to our program. The file can briefly hold the
 /// number of a tray that has exited.
 fn is_tray(pid: libc::pid_t) -> bool {
@@ -138,18 +130,11 @@ fn is_tray(pid: libc::pid_t) -> bool {
 
 /// Stops a running tray, if there is one.
 pub fn stop() {
-    let Ok(mut file) = lock_file() else { return };
-    // Signal only while the lock is held, so a reused process number is never hit.
-    if lock(&file) {
-        return;
-    }
-    let mut text = String::new();
-    let _ = file.read_to_string(&mut text);
-    let Some(pid) = text.trim().parse::<libc::pid_t>().ok().filter(|p| *p > 1 && is_tray(*p)) else { return };
+    let Some(pid) = holder(LOCK).filter(|pid| is_tray(*pid)) else { return };
     // SAFETY: a plain signal to our own tray.
     unsafe { libc::kill(pid, libc::SIGTERM) };
     for _ in 0..50 {
-        if lock(&file) {
+        if holder(LOCK).is_none() {
             return;
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -158,17 +143,16 @@ pub fn stop() {
 
 pub fn run() -> Result<(), String> {
     let failed = |e: io::Error| format!("could not start the tray icon: {e}");
-    let mut held = lock_file().map_err(failed)?;
-    if !lock(&held) {
+    let Some(_held) = single_instance(LOCK).map_err(failed)? else {
         println!("the tray icon is already running");
         return Ok(());
-    }
-    held.set_len(0).and_then(|()| write!(held, "{}", std::process::id())).map_err(failed)?;
+    };
 
     let (commands, received) = channel();
     let todo = std::env::var("CLIPBOARD_GUARD_TODO").ok().filter(|n| !n.is_empty());
     let note = std::env::var_os("CLIPBOARD_GUARD_UPDATED").map(|_| "Updated. Restart open harness sessions.".to_string());
-    let tray = Tray { commands, harnesses: harnesses(), note, offer: None, todo, daily: update_checks_enabled(), busy: false };
+    let tray = Tray { commands, harnesses: harnesses(), note, offer: None, todo, daily: update_checks_enabled(), busy: false,
+        missing: install::missing().join(", ") };
     // At login the panel may not be ready yet.
     let handle = tray.assume_sni_available(true).spawn().map_err(|e| format!("could not start the tray icon: {e}"))?;
     // Read once: after a replacement Linux reports this as "path (deleted)".
@@ -182,6 +166,23 @@ pub fn run() -> Result<(), String> {
                 if let Err(error) = set_update_checks(!update_checks_enabled()) {
                     handle.update(|t| t.note = Some(format!("Could not save: {error}")));
                 }
+            }
+            Ok(Command::SetUp) => {
+                let exe = exe.clone();
+                handle.update(|t| (t.busy, t.note) = (true, Some("Setting up…".into())));
+                let result = install::set_up_missing(&exe);
+                handle.update(|t| {
+                    t.busy = false;
+                    match result {
+                        Ok(codex) => {
+                            t.note = Some("Set up. Restart open harness sessions.".into());
+                            if codex {
+                                t.todo = Some(update::CODEX_NOTE.into());
+                            }
+                        }
+                        Err(error) => t.todo = Some(format!("Setup failed: {error}")),
+                    }
+                });
             }
             Ok(Command::Check) => {
                 handle.update(|t| (t.busy, t.note) = (true, Some("Checking…".into())));
@@ -239,8 +240,8 @@ pub fn run() -> Result<(), String> {
             return Ok(());
         }
         // Picks up changes made from the command line.
-        let (names, daily) = (harnesses(), update_checks_enabled());
-        handle.update(|t| (t.harnesses, t.daily) = (names, daily));
+        let (names, daily, missing) = (harnesses(), update_checks_enabled(), install::missing().join(", "));
+        handle.update(|t| (t.harnesses, t.daily, t.missing) = (names, daily, missing));
     }
 }
 

@@ -112,6 +112,53 @@ pub fn set_update_checks(enabled: bool) -> io::Result<()> {
     write("update.json", &json!({"check": enabled}))
 }
 
+fn lock_file(name: &str) -> io::Result<std::fs::File> {
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(directory())?;
+    std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).mode(0o600)
+        .open(directory().join(name))
+}
+
+/// Takes the lock if nobody holds it. It goes away with the process, so it is never stale.
+fn lock(file: &std::fs::File) -> bool {
+    // SAFETY: flock on a descriptor this function borrows.
+    unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(file), libc::LOCK_EX | libc::LOCK_NB) == 0 }
+}
+
+/// Held by the one icon of a user. None if another copy is already running. The file holds the
+/// process number.
+pub fn single_instance(name: &str) -> io::Result<Option<std::fs::File>> {
+    let mut file = lock_file(name)?;
+    if !lock(&file) {
+        return Ok(None);
+    }
+    file.set_len(0)?;
+    write!(file, "{}", std::process::id())?;
+    Ok(Some(file))
+}
+
+/// The process holding the lock, if any. Only meaningful while it is held, so a reused process
+/// number is never returned for a free lock.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn holder(name: &str) -> Option<i32> {
+    let mut file = lock_file(name).ok()?;
+    if lock(&file) {
+        return None;
+    }
+    let mut text = String::new();
+    file.read_to_string(&mut text).ok()?;
+    text.trim().parse().ok().filter(|pid| *pid > 1)
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn setup_asked() -> bool {
+    directory().join("setup-asked").exists()
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn set_setup_asked() -> io::Result<()> {
+    write("setup-asked", &json!(true))
+}
+
 /// Alert counts by rule, for tuning noisy rules.
 pub fn counts() -> BTreeMap<String, u64> {
     read("counts.json")

@@ -4,8 +4,10 @@ use crate::hotkey::EscapeKey;
 use crate::install;
 use crate::menubar::MenuBar;
 use crate::rules::{scan, Level};
+use crate::app;
 use crate::state::{
-    count_alert, now, pause, paused_until, set_update_checks, update_checks_enabled, Allowlist,
+    count_alert, now, pause, paused_until, set_setup_asked, set_update_checks, setup_asked, single_instance,
+    update_checks_enabled, Allowlist,
 };
 use crate::update;
 use objc2::rc::Retained;
@@ -53,6 +55,8 @@ enum Showing {
     Warning,
     Offer,
     Notice,
+    /// A question about setting up or removing, waiting for a click.
+    Question,
 }
 
 /// Results from the background update thread.
@@ -65,6 +69,8 @@ enum Update {
     Installed(Result<Result<bool, String>, String>),
     /// Something else replaced the program on disk.
     Stale,
+    /// Harness setup finished; inside, whether Codex hooks were added.
+    SetUp(Result<bool, String>),
 }
 
 #[derive(Clone, Copy, Default)]
@@ -266,6 +272,51 @@ define_class!(
             }
         }
 
+        #[unsafe(method(askSetUp:))]
+        fn ask_set_up(&self, _sender: &AnyObject) {
+            self.set_up_question();
+        }
+
+        #[unsafe(method(setUp:))]
+        fn set_up(&self, _sender: &AnyObject) {
+            self.close_panel();
+            let sender = self.ivars().borrow().updates.as_ref().map(|(sender, _)| sender.clone());
+            let (Some(sender), Ok(exe)) = (sender, std::env::current_exe()) else { return };
+            std::thread::spawn(move || {
+                let _ = sender.send(Update::SetUp(install::set_up_missing(&exe)));
+            });
+        }
+
+        #[unsafe(method(askUninstall:))]
+        fn ask_uninstall(&self, _sender: &AnyObject) {
+            self.ivars().borrow_mut().notice = None;
+            self.present(
+                Showing::Question,
+                "Uninstall Clipboard Guard?",
+                "This removes it from your AI tools and stops the icon. Then move the app to the Bin. \
+                 Removing the app without this blocks prompts in Claude Code.",
+                &[("Uninstall", sel!(uninstall:)), ("Cancel", sel!(keep:))],
+            );
+        }
+
+        #[unsafe(method(uninstall:))]
+        fn uninstall(&self, _sender: &AnyObject) {
+            self.close_panel();
+            let Ok(exe) = std::env::current_exe() else { return };
+            // Everything but the icon, which would stop this process halfway.
+            let names = install::configured_names(false);
+            let result = (!names.is_empty())
+                .then(|| std::process::Command::new(exe).arg("uninstall").args(&names).output())
+                .transpose();
+            match result {
+                Ok(output) if output.as_ref().is_none_or(|o| o.status.success()) => {
+                    install::remove_watcher();
+                    std::process::exit(0);
+                }
+                _ => self.notice("Uninstall failed", "Run `clipboard-guard uninstall` to see why.", true),
+            }
+        }
+
         #[unsafe(method(quit:))]
         fn quit(&self, _sender: &AnyObject) {
             // launchd would start it again after a plain exit.
@@ -351,6 +402,28 @@ impl Watcher {
         self.close_panel();
     }
 
+    fn set_up_question(&self) {
+        // Asking again replaces whatever an earlier answer left behind.
+        self.ivars().borrow_mut().notice = None;
+        let found = install::missing();
+        if found.is_empty() {
+            let guarded = install::configured_names(false);
+            let body = if guarded.is_empty() {
+                "No supported AI tool was found on this Mac.".to_string()
+            } else {
+                format!("Already set up: {}.", guarded.join(", "))
+            };
+            self.notice("Set up AI tools", &body, true);
+            return;
+        }
+        self.present(
+            Showing::Question,
+            "Set up Clipboard Guard",
+            &format!("Found: {}.\nSetting up changes their settings so secrets are blocked. Backups are kept.", found.join(", ")),
+            &[("Set Up", sel!(setUp:)), ("Not Now", sel!(keep:))],
+        );
+    }
+
     fn poll_updates(&self) {
         let (due, message) = {
             let mut state = self.ivars().borrow_mut();
@@ -400,6 +473,18 @@ impl Watcher {
                 }
                 Update::Stale if matches!(state.restart, Restart::No) => state.restart = Restart::At(now()),
                 Update::Stale => {}
+                Update::SetUp(result) => {
+                    let notice = match result {
+                        Ok(false) => ("Set up", "Restart open pi, omp and Claude Code sessions.".to_string()),
+                        Ok(true) => (
+                            "Set up",
+                            "Restart open pi, omp and Claude Code sessions.\nIn Codex, run /hooks to trust the new hooks.".to_string(),
+                        ),
+                        Err(error) => ("Setup failed", error),
+                    };
+                    state.notice = Some(notice);
+                    state.notice_shown = false;
+                }
                 Update::Installed(result) => {
                     state.installing = false;
                     let (heading, text, restart) = match result {
@@ -423,8 +508,8 @@ impl Watcher {
                 }
             }
         }
-        // None of this may replace or cut short an open warning.
-        if self.ivars().borrow().showing == Showing::Warning {
+        // None of this may replace or cut short an open warning or question.
+        if matches!(self.ivars().borrow().showing, Showing::Warning | Showing::Question) {
             return;
         }
         let notice = {
@@ -578,6 +663,18 @@ impl Watcher {
 }
 
 pub fn run() {
+    // Kept open for the life of the program; an exec for a restart releases it.
+    let _instance = match single_instance("watcher.lock") {
+        Ok(Some(lock)) => Some(lock),
+        Ok(None) => {
+            println!("the menu bar icon is already running");
+            return;
+        }
+        Err(error) => {
+            eprintln!("could not take the lock: {error}");
+            None
+        }
+    };
     let mtm = MainThreadMarker::new().expect("watch runs on the main thread");
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
@@ -592,6 +689,13 @@ pub fn run() {
     let escape_works = crate::hotkey::handle_presses(&watcher);
     watcher.ivars().borrow_mut().escape_works = escape_works;
     watcher.check(false);
+    // Asked once, when the app is first opened and nothing is set up yet.
+    if app::bundle().is_some() && !setup_asked() {
+        let _ = set_setup_asked();
+        if install::configured_names(false).is_empty() {
+            watcher.set_up_question();
+        }
+    }
     // SAFETY: the selectors exist on Watcher, which outlives the run loop.
     unsafe {
         NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(0.4, &watcher, sel!(tick:), None, true);

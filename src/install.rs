@@ -310,6 +310,25 @@ fn graphical_session() -> bool {
     ["DISPLAY", "WAYLAND_DISPLAY"].iter().any(|name| std::env::var_os(name).is_some_and(|v| !v.is_empty()))
 }
 
+/// The application menu entry and its icon.
+#[cfg(target_os = "linux")]
+fn menu_entry(program: Option<&str>) -> io::Result<()> {
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| home().join(".local/share"));
+    let entry = program.map(|program| {
+        format!(
+            "[Desktop Entry]\nType=Application\nName=Clipboard Guard\nComment=Keeps secrets out of AI coding tools\n\
+             Exec={} watch\nIcon=clipboard-guard\nCategories=Utility;Security;\nTerminal=false\n",
+            exec_quote(program)
+        )
+    });
+    file(&data.join("applications/clipboard-guard.desktop"), entry)?;
+    let icon = include_str!("../assets/icon.svg");
+    file(&data.join("icons/hicolor/scalable/apps/clipboard-guard.svg"), program.map(|_| icon.to_string()))
+}
+
 #[cfg(target_os = "linux")]
 fn watcher(install: bool) -> io::Result<String> {
     use std::os::unix::process::CommandExt;
@@ -321,9 +340,11 @@ fn watcher(install: bool) -> io::Result<String> {
     }
     if !install {
         file(&path, None)?;
+        menu_entry(None)?;
         return Ok(path.display().to_string());
     }
     let program = binary()?;
+    menu_entry(Some(&program))?;
     let variables: Vec<String> = config_variables().map(|(name, value)| exec_quote(&format!("{name}={value}"))).collect();
     let env = if variables.is_empty() { String::new() } else { format!("env {} ", variables.join(" ")) };
     file(&path, Some(format!(
@@ -346,6 +367,39 @@ fn watcher(install: bool) -> io::Result<String> {
         return Err(io::Error::other("the tray icon stopped at once; run `clipboard-guard watch` to see why"));
     }
     Ok(format!("{}\n  Tray icon started. GNOME needs the AppIndicator extension to show it.", path.display()))
+}
+
+/// Sets up the icon and starts it now.
+#[cfg(target_os = "macos")]
+pub fn start_watcher() -> io::Result<()> {
+    watcher(true).map(drop)
+}
+
+/// Harnesses present on this machine that are not set up.
+pub fn missing() -> Vec<&'static str> {
+    HARNESSES.into_iter().filter(|n| config_dir(n).is_dir() && !configured(n)).collect()
+}
+
+/// Sets up those harnesses. True if Codex hooks were added, which the user has to trust.
+pub fn set_up_missing(exe: &Path) -> Result<bool, String> {
+    let names = missing();
+    if names.is_empty() {
+        return Ok(false);
+    }
+    let codex = codex_hooks();
+    let output = std::process::Command::new(exe).arg("install").args(&names).output().map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    Ok(codex != codex_hooks())
+}
+
+/// Removes the login item and stops the icon. For the menu's Uninstall, from inside the icon.
+#[cfg(target_os = "macos")]
+pub fn remove_watcher() {
+    let _ = std::fs::remove_file(login_item());
+    let _ = std::fs::remove_file(directory().join("setup-asked"));
+    stop_watcher();
 }
 
 /// Stops the running watcher. It starts again at the next login, or with `install watcher`.

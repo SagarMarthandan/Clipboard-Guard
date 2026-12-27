@@ -38,8 +38,29 @@ jobs:
         with:
           name: ${{ matrix.target }}
           path: clipboard-guard-*
+  # The universal app, its .dmg and the archive the app updates itself with.
+  app:
+    needs: [build]
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          path: dist
+          merge-multiple: true
+      - run: |
+          for arch in aarch64 x86_64; do
+            mkdir "$arch" && tar -xzf "dist/clipboard-guard-$arch-apple-darwin.tar.gz" -C "$arch"
+          done
+          packaging/macos-app.sh "${GITHUB_REF_NAME#v}" aarch64/clipboard-guard x86_64/clipboard-guard app
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: macos-app
+          path: app/*
   publish:
-    needs: [build, test]
+    needs: [build, test, app]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -63,7 +84,9 @@ jobs:
       # Signed proof that these files were built by this workflow from this repository.
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: dist/*.tar.gz
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.dmg
       # Re-running the job must not fail because the release already exists.
       - run: gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" dist/* --generate-notes
         env:
