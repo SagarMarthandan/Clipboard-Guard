@@ -54,11 +54,12 @@ extern "C" fn pressed(_next: *mut c_void, _event: *mut c_void, data: *mut c_void
 }
 
 /// Sends presses of the registered key to `watcher`. Call once, with a watcher that is never freed.
-pub fn handle_presses(watcher: &Watcher) {
+/// Returns false if that failed; the key must then not be registered, or it would do nothing.
+pub fn handle_presses(watcher: &Watcher) -> bool {
     let kind = EventType { class: KEYBOARD, kind: HOT_KEY_PRESSED };
     // SAFETY: valid pointers for the duration of the call; see `pressed` for `data`.
     unsafe {
-        InstallEventHandler(
+        let status = InstallEventHandler(
             GetApplicationEventTarget(),
             pressed,
             1,
@@ -66,6 +67,7 @@ pub fn handle_presses(watcher: &Watcher) {
             ptr::from_ref(watcher).cast_mut().cast(),
             ptr::null_mut(),
         );
+        status == 0
     }
 }
 

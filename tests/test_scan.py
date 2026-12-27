@@ -207,6 +207,11 @@ class Bypasses(unittest.TestCase):
                 out = hook("PostToolUse", tool_response={"stdout": listing})
                 self.assertNotIn(item, json.dumps(out))
 
+    def test_long_and_split_card_layouts(self):
+        for text in (j("622202 ", "1234567890128"), j("41111111 ", "11111111"), j("411111 ", "1111111111")):
+            with self.subTest(text=text[:6]):
+                self.assertIn("card-number", [f["rule"] for f in scan(text)])
+
     def test_coordinate_lists_are_not_cards(self):
         for text in ("41 11 11 11 11 11 11 11", "4111 11111111 1111", j("4111 1111-", "1111 1111")):
             self.assertEqual(scan(text), [], text)

@@ -283,6 +283,11 @@ fn watcher(install: bool) -> io::Result<String> {
     }
     let xml = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
     let log = xml(&home().join("Library/Logs/clipboard-guard.log").to_string_lossy());
+    // launchd does not inherit your shell, so keep custom config folders for updates.
+    let variables: String = ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "HERMES_HOME"]
+        .iter()
+        .filter_map(|name| Some(format!("<key>{name}</key><string>{}</string>", xml(&std::env::var(name).ok()?))))
+        .collect();
     let plist = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -290,6 +295,7 @@ fn watcher(install: bool) -> io::Result<String> {
 <dict>
   <key>Label</key><string>{LABEL}</string>
   <key>ProgramArguments</key><array><string>{}</string><string>watch</string></array>
+  <key>EnvironmentVariables</key><dict>{variables}</dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>LimitLoadToSessionType</key><string>Aqua</string>
@@ -325,11 +331,29 @@ fn apply(name: &str, install: bool) -> io::Result<String> {
     }
 }
 
+/// True if one of our hook commands is in this settings file. A mention elsewhere, such as in
+/// a permission rule, does not count: an update must not add hooks that were never set up.
+fn has_our_hooks(path: PathBuf) -> bool {
+    let Ok(root) = read_json(&path) else { return false };
+    root["hooks"]
+        .as_object()
+        .into_iter()
+        .flat_map(Map::values)
+        .filter_map(Value::as_array)
+        .flatten()
+        .filter_map(|group| group["hooks"].as_array())
+        .flatten()
+        .any(|hook| hook["command"].as_str().is_some_and(is_ours))
+}
+
+pub fn codex_hooks() -> Option<String> {
+    std::fs::read_to_string(config_dir("codex").join("hooks.json")).ok()
+}
+
 fn configured(name: &str) -> bool {
-    let contains = |path: PathBuf| std::fs::read_to_string(path).is_ok_and(|s| s.contains(TAG));
     match name {
-        "claude" => contains(config_dir(name).join("settings.json")),
-        "codex" => contains(config_dir(name).join("hooks.json")),
+        "claude" => has_our_hooks(config_dir(name).join("settings.json")),
+        "codex" => has_our_hooks(config_dir(name).join("hooks.json")),
         "pi" | "omp" => config_dir(name).join("extensions/clipboard-guard.ts").exists(),
         "hermes" => config_dir(name).join("plugins/clipboard-guard/__init__.py").exists(),
         "deepseek" => directory().join("deepseek-hooks.json").exists(),

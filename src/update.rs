@@ -36,7 +36,8 @@ fn run(program: &[&str], args: &[&str]) -> Result<String, String> {
 }
 
 fn curl(args: &[&str]) -> Result<String, String> {
-    let mut all = vec!["--proto", "=https", "--proto-redir", "=https", "--tlsv1.2", "-fsS"];
+    // -q must come first: a ~/.curlrc could otherwise switch off certificate checks.
+    let mut all = vec!["-q", "--proto", "=https", "--proto-redir", "=https", "--tlsv1.2", "-fsS"];
     all.extend(["--max-time", "120", "--max-filesize", "50000000"]);
     all.extend(args);
     run(&["/usr/bin/curl"], &all)
@@ -120,17 +121,31 @@ pub fn download(version: &str) -> Result<PathBuf, String> {
     result.map(|()| exe)
 }
 
+/// True if the program on disk is no longer this version, for example after `brew upgrade`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn replaced_on_disk() -> bool {
+    let Ok(exe) = std::env::current_exe() else { return false };
+    let version = exe.to_str().map(|path| run(&[path], &["--version"]));
+    !exe.exists() || matches!(version, Some(Ok(v)) if v.trim() != format!("clipboard-guard {CURRENT}"))
+}
+
+/// What the user still has to do after an update.
+pub const CODEX_NOTE: &str = "Codex hooks changed: open codex and run /hooks to trust them again.";
+
 /// Rewrites the adapters and hooks that are already set up, using the new program's versions.
-/// The watcher leaves itself out: it restarts by exiting.
-pub fn refresh(exe: &Path, include_watcher: bool) -> Result<(), String> {
+/// The watcher leaves itself out: it restarts by exiting. Returns true if Codex's hooks changed,
+/// because Codex skips changed hooks until they are trusted.
+pub fn refresh(exe: &Path, include_watcher: bool) -> Result<bool, String> {
     let names = install::configured_names(include_watcher);
     // `install` with no names would set up every harness.
     if names.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     let mut args = vec!["install"];
     args.extend(names);
-    run(&[exe.to_str().ok_or("unreadable install path")?], &args).map(drop)
+    let codex = install::codex_hooks();
+    run(&[exe.to_str().ok_or("unreadable install path")?], &args)?;
+    Ok(codex != install::codex_hooks())
 }
 
 #[cfg(test)]

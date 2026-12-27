@@ -308,7 +308,8 @@ fn has_card_layout(value: &str) -> bool {
         return false;
     }
     let groups: Vec<usize> = value.split([' ', '-']).map(str::len).collect();
-    matches!(groups.as_slice(), [4, 4, 4, 1..=4] | [4, 4, 4, 4, 1..=3] | [4, 6, 4..=5])
+    // Also 19-digit cards written as 6 and 13, and numbers split in two after the issuer digits.
+    matches!(groups.as_slice(), [4, 4, 4, 1..=4] | [4, 4, 4, 4, 1..=3] | [4, 6, 4..=5] | [6, 10 | 13] | [8, 8])
 }
 
 fn is_card_number(value: &str) -> bool {

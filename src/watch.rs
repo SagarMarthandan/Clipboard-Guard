@@ -55,7 +55,10 @@ enum Showing {
 enum Update {
     Available(Option<String>),
     CheckFailed,
-    Installed(Result<(), String>),
+    /// Ok once the program was replaced; inside, whether setup worked and Codex's hooks changed.
+    Installed(Result<Result<bool, String>, String>),
+    /// Something else replaced the program on disk.
+    Stale,
 }
 
 #[derive(Default)]
@@ -72,7 +75,11 @@ pub struct State {
     /// A newer version waiting for an answer.
     offer: Option<String>,
     installing: bool,
+    /// Heading and text waiting until no warning is open.
+    notice: Option<(&'static str, String)>,
+    restart_after_notice: bool,
     restart_at: Option<f64>,
+    escape_works: bool,
 }
 
 /// "AKIA…7Q". Short values show nothing at all.
@@ -202,7 +209,7 @@ define_class!(
             };
             self.notice("Updating…", &format!("Downloading version {version}."), false);
             std::thread::spawn(move || {
-                let result = update::download(&version).and_then(|exe| update::refresh(&exe, false));
+                let result = update::download(&version).map(|exe| update::refresh(&exe, false));
                 let _ = sender.send(Update::Installed(result));
             });
         }
@@ -273,35 +280,60 @@ impl Watcher {
             let message = state.updates.as_ref().and_then(|(_, receiver)| receiver.try_recv().ok());
             (due, message)
         };
-        if due && update_checks_enabled() {
+        if due {
             let sender = self.ivars().borrow().updates.as_ref().map(|(sender, _)| sender.clone());
             if let Some(sender) = sender {
                 // Off the main thread, so a slow network never delays a warning.
                 std::thread::spawn(move || {
-                    let _ = sender.send(update::available().map_or(Update::CheckFailed, Update::Available));
+                    let result = if update::replaced_on_disk() {
+                        Update::Stale
+                    } else if update_checks_enabled() {
+                        update::available().map_or(Update::CheckFailed, Update::Available)
+                    } else {
+                        return;
+                    };
+                    let _ = sender.send(result);
                 });
             }
         }
-        match message {
-            Some(Update::Available(version)) => self.ivars().borrow_mut().offer = version,
-            Some(Update::CheckFailed) => self.ivars().borrow_mut().next_check = now() + 3600.0,
-            Some(Update::Installed(result)) => {
-                let restart = result.is_ok();
-                {
-                    let mut state = self.ivars().borrow_mut();
+        if let Some(message) = message {
+            let mut state = self.ivars().borrow_mut();
+            match message {
+                Update::Available(version) => state.offer = version,
+                Update::CheckFailed => state.next_check = now() + 3600.0,
+                Update::Stale => state.restart_at = Some(now()),
+                Update::Installed(result) => {
                     state.installing = false;
-                    state.restart_at = restart.then(|| now() + 8.0);
-                }
-                match result {
-                    Ok(()) => self.notice("Updated", "Restart open pi, omp and Claude Code sessions.", true),
-                    Err(error) => self.notice("Update failed", &error, true),
+                    state.restart_after_notice = result.is_ok();
+                    state.notice = Some(match result {
+                        Ok(Ok(codex_changed)) => {
+                            let mut text = "Restart open pi, omp and Claude Code sessions.".to_string();
+                            if codex_changed {
+                                text = format!("{text}\n{}", update::CODEX_NOTE);
+                            }
+                            ("Updated", text)
+                        }
+                        Ok(Err(error)) => ("Updated, but setup failed", format!("{error}\nRun `clipboard-guard install`.")),
+                        Err(error) => ("Update failed", error),
+                    });
                 }
             }
-            None => {}
+        }
+        // None of this may replace or cut short an open warning.
+        if self.ivars().borrow().showing == Showing::Warning {
+            return;
+        }
+        let notice = self.ivars().borrow_mut().notice.take();
+        if let Some((heading, text)) = notice {
+            self.notice(heading, &text, true);
+            let mut state = self.ivars().borrow_mut();
+            if std::mem::take(&mut state.restart_after_notice) {
+                state.restart_at = Some(now() + 8.0);
+            }
         }
         let (offer, restart) = {
             let state = self.ivars().borrow();
-            let free = state.showing == Showing::Nothing && now() >= paused_until();
+            let free = state.showing == Showing::Nothing && state.offer.is_some() && now() >= paused_until();
             (state.offer.clone().filter(|_| free), state.restart_at.is_some_and(|at| now() >= at))
         };
         if let Some(version) = offer {
@@ -313,7 +345,7 @@ impl Watcher {
             );
         }
         if restart {
-            // launchd starts the new version again.
+            // launchd starts the program on disk again.
             std::process::exit(0);
         }
     }
@@ -420,7 +452,7 @@ impl Watcher {
             ));
         }
         panel.orderFrontRegardless();
-        let escape = EscapeKey::register(self);
+        let escape = if self.ivars().borrow().escape_works { EscapeKey::register(self) } else { None };
         let mut state = self.ivars().borrow_mut();
         state.panel = Some(panel);
         state.showing = showing;
@@ -439,7 +471,8 @@ pub fn run() {
         // Shortly after start, then daily.
         state.next_check = now() + 30.0;
     }
-    crate::hotkey::handle_presses(&watcher);
+    let escape_works = crate::hotkey::handle_presses(&watcher);
+    watcher.ivars().borrow_mut().escape_works = escape_works;
     watcher.check(false);
     // SAFETY: the selectors exist on Watcher, which outlives the run loop.
     unsafe {

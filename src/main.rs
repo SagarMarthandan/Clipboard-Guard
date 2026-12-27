@@ -111,8 +111,12 @@ fn run_update(option: Option<&str>) {
         return;
     }
     let exe = update::download(&version).unwrap_or_else(|e| fail(&e));
-    update::refresh(&exe, true).unwrap_or_else(|e| fail(&format!("updated, but setup failed: {e}")));
     println!("updated to {version}. Restart open pi, omp and Claude Code sessions.");
+    match update::refresh(&exe, true) {
+        Ok(true) => println!("{}", update::CODEX_NOTE),
+        Ok(false) => {}
+        Err(e) => fail(&format!("setup failed: {e}\nRun `clipboard-guard install`.")),
+    }
 }
 
 fn main() {
