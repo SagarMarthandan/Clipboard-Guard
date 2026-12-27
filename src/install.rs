@@ -393,6 +393,7 @@ fn xml(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 /// The file that names the program a harness runs.
 fn config_file(name: &str) -> PathBuf {
     match name {
@@ -404,6 +405,7 @@ fn config_file(name: &str) -> PathBuf {
     }
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 /// Harnesses that run another copy of this program, for example an older command-line install.
 pub fn elsewhere() -> Vec<&'static str> {
     let Ok(program) = binary() else { return Vec::new() };
