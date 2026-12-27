@@ -615,6 +615,9 @@ pub fn status() {
         };
         println!("{name:10} {state}");
     }
+    if !crate::state::protection_on() {
+        println!("\nAI tool protection is OFF (switched off in the menu)");
+    }
 }
 
 #[cfg(test)]

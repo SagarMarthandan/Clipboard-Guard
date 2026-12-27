@@ -75,7 +75,6 @@ fn run_hook(dialect: hook::Dialect) {
             }
         }
         // The tool has already run, so failing quietly would show its output to the model.
-        None if !on => {}
         None if hook::is_tool_result(&input) => emit(&hook::unscanned_result(dialect)),
         None => fail("clipboard-guard could not read the hook input"),
     }
@@ -158,16 +157,20 @@ fn main() {
                 .collect();
             emit(&Value::Array(findings));
         }
-        Some("redact") => on_big_stack(|| {
+        Some("redact") => {
+            // Older adapters would remember unchecked text as clean, so the switch is not for them.
+            let knows_switch = rest.first() == Some(&"--switch");
+            on_big_stack(move || {
             let Some(mut value) = parse::json(&stdin()) else { fail("expected JSON on stdin") };
             let mut found = redact::Found::default();
-            let on = state::protection_on();
+            let on = !knows_switch || state::protection_on();
             if on {
                 redact::value(&mut value, &state::Allowlist::load(), &mut found);
             }
             // "off" tells the adapters not to remember this as clean.
             emit(&json!({"value": value, "high": found.high, "medium": found.medium, "off": !on}));
-        }),
+            })
+        }
         Some("hook") => {
             let dialect = match rest.first() {
                 Some(&"claude") => hook::Dialect::Claude,

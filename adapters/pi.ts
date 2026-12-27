@@ -11,7 +11,7 @@ type Scan = { value: any; high: string[]; medium: string[]; off?: boolean };
 function scan(value: unknown): Promise<Scan | undefined> {
   return new Promise((resolve) => {
     const options = { timeout: 10_000, maxBuffer: 256 * 1024 * 1024 };
-    const child = execFile(BINARY, ["redact"], options, (error, stdout) => {
+    const child = execFile(BINARY, ["redact", "--switch"], options, (error, stdout) => {
       try {
         resolve(error ? undefined : JSON.parse(stdout));
       } catch {

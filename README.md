@@ -8,6 +8,7 @@ Scanning is local: no LLM, no network. The same text and rules always give the s
 
 ## New in 2.0
 
+- **Protect AI Tools** (2.1): a menu switch to turn blocking and redaction off and on.
 - A macOS app with a `.dmg` installer, and an application menu entry on Linux.
 - Many more key formats, and random-looking passwords and tokens are now blocked, not only warned about.
 - Secrets hidden with Base64, invisible characters or look-alike letters are found.
@@ -112,7 +113,7 @@ The macOS app, the Linux install script and `clipboard-guard install watcher` ad
 
 The icon is dimmed while warnings are paused. Pausing never switches off blocking or redaction in your harnesses.
 
-**Protect AI Tools** does that, and only that: clipboard warnings carry on. It takes effect at once, without restarting sessions. While it is off, **secrets you type or a tool reads go to the model**, and the menu bar shows **Off** next to the icon. It is switched back on when the icon quits or starts again, for example at your next login. Writing a redaction marker over a real secret stays blocked. Anything running as your user, an AI agent included, could change the switch's file. After **Quit**, the icon comes back at your next login, or right away with `clipboard-guard install watcher`.
+**Protect AI Tools** does that, and only that: clipboard warnings carry on. It takes effect at once, without restarting sessions. While it is off, **secrets you type or a tool reads go to the model**, and the menu bar shows **Off** next to the icon. It only counts while the icon is running: if the icon quits, is removed or is killed, protection is on again, and it starts on at your next login. Secrets that got through while it was off stay in that conversation, so start a new session. Writing a redaction marker over a real secret stays blocked. Anything running as your user, an AI agent included, could change the switch's file. After **Quit**, the icon comes back at your next login, or right away with `clipboard-guard install watcher`.
 
 On Linux the icon needs a desktop with StatusNotifierItem support, such as KDE Plasma. GNOME needs the [AppIndicator extension](https://extensions.gnome.org/extension/615/appindicator-support/). It has been tested against a stand-in tray host on a real D-Bus session, **not yet on a real desktop**. If you already had Clipboard Guard on Linux, run `clipboard-guard install watcher` once to add the icon and the application menu entry.
 

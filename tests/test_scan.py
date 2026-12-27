@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Rule tests. Fake secrets are assembled at runtime so no file holds a token-shaped string."""
+import fcntl
 import json
 import os
 import subprocess
@@ -315,13 +316,22 @@ class Switch(unittest.TestCase):
         prompt = {"hook_event_name": "UserPromptSubmit", "prompt": key}
         result = {"hook_event_name": "PostToolUse", "tool_response": {"stdout": key}}
         write = {"hook_event_name": "PreToolUse", "tool_input": {"content": "[REDACTED by clipboard-guard: AWS access key]"}}
-        with tempfile.TemporaryDirectory() as home:
+        with tempfile.TemporaryDirectory() as home, open(os.path.join(home, "watcher.lock"), "w") as lock:
+            # Without a running icon, "off" counts for nothing.
+            with open(os.path.join(home, "protection.json"), "w") as file:
+                json.dump({"on": False}, file)
+            self.assertTrue(self.hook(prompt, home))
+            fcntl.flock(lock, fcntl.LOCK_EX)  # what a running icon holds
             for on in (True, False, True):
                 with open(os.path.join(home, "protection.json"), "w") as file:
                     json.dump({"on": on}, file)
                 self.assertEqual(bool(self.hook(prompt, home)), on)
                 self.assertEqual(bool(self.hook(result, home)), on)
                 self.assertTrue(self.hook(write, home), "a marker never overwrites a secret")
+                # Older adapters call `redact` without `--switch` and must keep redacting.
+                env = {**os.environ, "CLIPBOARD_GUARD_HOME": home}
+                old = subprocess.run([BINARY, "redact"], input=json.dumps(key).encode(), capture_output=True, check=True, env=env)
+                self.assertTrue(json.loads(old.stdout)["high"])
 
 
 if __name__ == "__main__":

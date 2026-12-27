@@ -128,7 +128,12 @@ fn lock(file: &std::fs::File) -> bool {
 /// process number.
 pub fn single_instance(name: &str) -> io::Result<Option<std::fs::File>> {
     let mut file = lock_file(name)?;
-    if !lock(&file) {
+    // A hook may be probing the lock at this very moment, so try a few times.
+    let taken = (0..5).any(|attempt| {
+        std::thread::sleep(std::time::Duration::from_millis(20 * attempt));
+        lock(&file)
+    });
+    if !taken {
         return Ok(None);
     }
     file.set_len(0)?;
@@ -159,9 +164,21 @@ pub fn set_setup_asked() -> io::Result<()> {
     write("setup-asked", &json!(true))
 }
 
-/// The "Protect AI Tools" switch in the menu. On unless it was explicitly switched off.
+/// The "Protect AI Tools" switch in the menu. Off only if it was switched off and an icon that
+/// shows it is running: a file left behind by a killed or removed icon counts for nothing.
 pub fn protection_on() -> bool {
-    read("protection.json").and_then(|v| v["on"].as_bool()).unwrap_or(true)
+    read("protection.json").and_then(|v| v["on"].as_bool()).unwrap_or(true) || !(running(WATCHER_LOCK) || running(TRAY_LOCK))
+}
+
+pub const WATCHER_LOCK: &str = "watcher.lock";
+pub const TRAY_LOCK: &str = "tray.lock";
+
+/// True if a process holds this lock. A shared probe, so that checks do not block each other.
+fn running(name: &str) -> bool {
+    let Ok(file) = std::fs::File::open(directory().join(name)) else { return false };
+    // SAFETY: flock on a descriptor this function owns; closing it releases the lock.
+    let taken = unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&file), libc::LOCK_SH | libc::LOCK_NB) };
+    taken != 0 && io::Error::last_os_error().kind() == io::ErrorKind::WouldBlock
 }
 
 #[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]

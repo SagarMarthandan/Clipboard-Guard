@@ -1,5 +1,6 @@
 // Drives the pi/omp extension with a fake host. Run after `cargo build --release`.
 import assert from "node:assert";
+import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -53,10 +54,15 @@ console.log("adapter: all checks passed");
 // The "Protect AI Tools" switch. Off: everything passes, and nothing seen then is remembered as clean.
 const secret = { messages: [{ role: "user", content: `switched ${key}` }] };
 writeFileSync(join(dir, "protection.json"), '{"on":false}');
+assert.equal((await on.input({ text: `use ${key}` }, ctx)).handled, true, "off counts only while an icon runs");
+// What a running icon holds.
+const holder = spawn("python3", ["-c", "import fcntl,sys; f=open(sys.argv[1],'w'); fcntl.flock(f,fcntl.LOCK_EX); print('held',flush=True); sys.stdin.read()", join(dir, "watcher.lock")]);
+await new Promise((resolve) => holder.stdout.once("data", resolve));
 assert.deepEqual(await on.input({ text: `use ${key}` }, ctx), { action: "continue" });
 assert.equal(await on.context(secret, ctx), undefined);
 assert.equal(await on.tool_result({ toolName: "bash", content: [{ type: "text", text: key }] }, ctx), undefined);
 assert.equal((await on.tool_call({ toolName: "write", input: { content: marker } })).block, true, "markers still guarded");
 writeFileSync(join(dir, "protection.json"), '{"on":true}');
 assert.equal((await on.context(secret, ctx)).messages[0].content, `switched ${marker}`);
+holder.stdin.end();
 console.log("adapter: protection switch passed");
