@@ -286,6 +286,19 @@ fn config_variables() -> impl Iterator<Item = (&'static str, String)> {
         .filter_map(|name| Some((name, std::env::var(name).ok()?)))
 }
 
+/// The config folders written into a LaunchAgent.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn remembered_variables(plist: &str) -> Vec<(&'static str, String)> {
+    ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "HERMES_HOME", "CLIPBOARD_GUARD_HOME"]
+        .into_iter()
+        .filter_map(|name| {
+            let (_, after) = plist.split_once(&format!("<key>{name}</key><string>"))?;
+            let value = after.split_once("</string>")?.0;
+            Some((name, value.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")))
+        })
+        .collect()
+}
+
 /// One argument of a desktop entry's Exec line.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn exec_quote(value: &str) -> String {
@@ -310,6 +323,25 @@ fn graphical_session() -> bool {
     ["DISPLAY", "WAYLAND_DISPLAY"].iter().any(|name| std::env::var_os(name).is_some_and(|v| !v.is_empty()))
 }
 
+/// The application menu entry and its icon.
+#[cfg(target_os = "linux")]
+fn menu_entry(program: Option<&str>) -> io::Result<()> {
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| home().join(".local/share"));
+    let entry = program.map(|program| {
+        format!(
+            "[Desktop Entry]\nType=Application\nName=Clipboard Guard\nComment=Keeps secrets out of AI coding tools\n\
+             Exec={} watch\nIcon=clipboard-guard\nCategories=Utility;\nTerminal=false\n",
+            exec_quote(program)
+        )
+    });
+    file(&data.join("applications/clipboard-guard.desktop"), entry)?;
+    let icon = include_str!("../assets/icon.svg");
+    file(&data.join("icons/hicolor/scalable/apps/clipboard-guard.svg"), program.map(|_| icon.to_string()))
+}
+
 #[cfg(target_os = "linux")]
 fn watcher(install: bool) -> io::Result<String> {
     use std::os::unix::process::CommandExt;
@@ -321,9 +353,11 @@ fn watcher(install: bool) -> io::Result<String> {
     }
     if !install {
         file(&path, None)?;
+        menu_entry(None)?;
         return Ok(path.display().to_string());
     }
     let program = binary()?;
+    menu_entry(Some(&program))?;
     let variables: Vec<String> = config_variables().map(|(name, value)| exec_quote(&format!("{name}={value}"))).collect();
     let env = if variables.is_empty() { String::new() } else { format!("env {} ", variables.join(" ")) };
     file(&path, Some(format!(
@@ -348,6 +382,79 @@ fn watcher(install: bool) -> io::Result<String> {
     Ok(format!("{}\n  Tray icon started. GNOME needs the AppIndicator extension to show it.", path.display()))
 }
 
+/// Sets up the icon and starts it now.
+#[cfg(target_os = "macos")]
+pub fn start_watcher() -> io::Result<()> {
+    let path = login_item();
+    // A login item that already points here is only started: writing it again from Finder
+    // would lose the config folders it remembers from your shell.
+    let program = xml(&binary()?);
+    if std::fs::read_to_string(&path).is_ok_and(|text| text.contains(&format!("<string>{program}</string>"))) {
+        // SAFETY: getuid cannot fail.
+        let domain = format!("gui/{}", unsafe { libc::getuid() });
+        let launchctl = |args: &[&str]| std::process::Command::new("/bin/launchctl").args(args).output().map(|o| o.status);
+        launchctl(&["bootstrap", &domain, &path.to_string_lossy()])?;
+        if launchctl(&["kickstart", &format!("{domain}/{LABEL}")])?.success() {
+            return Ok(());
+        }
+    }
+    watcher(true).map(drop)
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn xml(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+/// The file that names the program a harness runs.
+fn config_file(name: &str) -> PathBuf {
+    match name {
+        "claude" => config_dir(name).join("settings.json"),
+        "codex" => config_dir(name).join("hooks.json"),
+        "pi" | "omp" => config_dir(name).join("extensions/clipboard-guard.ts"),
+        "hermes" => config_dir(name).join("plugins/clipboard-guard/__init__.py"),
+        _ => directory().join("deepseek-hooks.json"),
+    }
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+/// Harnesses that run another copy of this program, for example an older command-line install.
+pub fn elsewhere() -> Vec<&'static str> {
+    let Ok(program) = binary() else { return Vec::new() };
+    configured_names(false)
+        .into_iter()
+        .filter(|n| std::fs::read_to_string(config_file(n)).is_ok_and(|text| !text.contains(&program)))
+        .collect()
+}
+
+/// Harnesses present on this machine that are not set up.
+pub fn missing() -> Vec<&'static str> {
+    HARNESSES.into_iter().filter(|n| config_dir(n).is_dir() && !configured(n)).collect()
+}
+
+/// Sets up these harnesses with the program `exe`. True if Codex hooks were added or changed,
+/// which the user has to trust.
+pub fn set_up(exe: &Path, names: Vec<&str>) -> Result<bool, String> {
+    if names.is_empty() {
+        return Ok(false);
+    }
+    let codex = codex_hooks();
+    let output = std::process::Command::new(exe).arg("install").args(&names).output().map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    Ok(codex != codex_hooks())
+}
+
+/// Removes the login item and stops the icon. For the menu's Uninstall, from inside the icon.
+#[cfg(target_os = "macos")]
+pub fn remove_watcher() {
+    let _ = std::fs::remove_file(login_item());
+    let _ = std::fs::remove_file(directory().join("setup-asked"));
+    stop_watcher();
+}
+
 /// Stops the running watcher. It starts again at the next login, or with `install watcher`.
 #[cfg(target_os = "macos")]
 pub fn stop_watcher() {
@@ -362,6 +469,12 @@ fn watcher(install: bool) -> io::Result<String> {
         return Err(io::Error::other("there is no icon or clipboard warning for this system"));
     }
     let path = login_item();
+    // Opened from Finder there is no shell to take them from: the old login item has them.
+    for (name, value) in remembered_variables(&std::fs::read_to_string(&path).unwrap_or_default()) {
+        if std::env::var_os(name).is_none() {
+            std::env::set_var(name, value);
+        }
+    }
     // SAFETY: getuid cannot fail.
     let domain = format!("gui/{}", unsafe { libc::getuid() });
     let launchctl = |args: &[&str]| {
@@ -372,7 +485,6 @@ fn watcher(install: bool) -> io::Result<String> {
         file(&path, None)?;
         return Ok(path.display().to_string());
     }
-    let xml = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
     let log = xml(&home().join("Library/Logs/clipboard-guard.log").to_string_lossy());
     // launchd does not inherit your shell, so keep custom config folders for updates.
     let variables: String = config_variables()
@@ -387,7 +499,7 @@ fn watcher(install: bool) -> io::Result<String> {
   <key>ProgramArguments</key><array><string>{}</string><string>watch</string></array>
   <key>EnvironmentVariables</key><dict>{variables}</dict>
   <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
   <key>LimitLoadToSessionType</key><string>Aqua</string>
   <key>ProcessType</key><string>Interactive</string>
   <key>StandardOutPath</key><string>{log}</string>
@@ -520,6 +632,13 @@ mod tests {
         assert_eq!(root["hooks"]["PreToolUse"].as_array().unwrap().len(), 2);
         edit_hooks(&mut root, CLAUDE_EVENTS, None).unwrap();
         assert_eq!(root, original);
+    }
+
+    #[test]
+    fn config_folders_are_read_back_from_the_login_item() {
+        let plist = "<dict><key>CODEX_HOME</key><string>/a &amp; b</string></dict>";
+        assert_eq!(remembered_variables(plist), [("CODEX_HOME", "/a & b".to_string())]);
+        assert!(remembered_variables("").is_empty());
     }
 
     #[test]

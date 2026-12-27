@@ -1,5 +1,6 @@
 #!/bin/sh
 # Downloads the latest release binary, checks its checksum and puts it in ~/.local/bin.
+# On Linux it also adds Clipboard Guard to your application menu and starts the tray icon.
 # It changes no harness settings; run `clipboard-guard install` for that.
 set -eu
 
@@ -29,4 +30,8 @@ tar -xzf "$tmp/$name" -C "$tmp"
 mkdir -p "$dir"
 install -m 755 "$tmp/clipboard-guard" "$dir/clipboard-guard"
 echo "installed $dir/clipboard-guard"
+if [ "$os" = unknown-linux-musl ]; then
+  # A failure here leaves a working program, so it only warns.
+  "$dir/clipboard-guard" install watcher || echo "could not add the application menu entry" >&2
+fi
 echo "next: $dir/clipboard-guard install"

@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""Generated secrets and look-alikes, all fake. Usage: corpus.py [path to clipboard-guard]
+
+A secret counts as caught when a high-level finding covers it, because only those are blocked."""
+import base64, json, os, random, string, subprocess, sys, tempfile, uuid
+
+BINARY = sys.argv[1] if len(sys.argv) > 1 else "target/release/clipboard-guard"
+R = random.Random(2000)
+AN = string.ascii_letters + string.digits
+HEX = "0123456789abcdef"
+pick = lambda n, chars=AN: "".join(R.choice(chars) for _ in range(n))
+
+
+def mixed(n):
+    """Random enough to hold a letter and a digit, as real keys do."""
+    while True:
+        value = pick(n)
+        if any(c.isdigit() for c in value) and any(c.isalpha() for c in value):
+            return value
+
+
+# (kind, secret, text around it)
+def positives():
+    for _ in range(20):
+        aws = "AK" + "IA" + pick(16, string.ascii_uppercase + string.digits)
+        gh = "gh" + "p_" + pick(36)
+        yield "vendor, already covered", aws, "key " + aws
+        yield "vendor, already covered", gh, "GITHUB_TOKEN=" + gh
+        for token in [
+            "np" + "m_" + pick(36), "h" + "f_" + pick(34), "S" + "G." + pick(22) + "." + pick(43),
+            "shp" + "at_" + pick(32, HEX), "do" + "p_v1_" + pick(64, HEX), "gs" + "k_" + pick(52),
+            "sk-or-" + "v1-" + pick(64, HEX), "lin_" + "api_" + pick(40), "sb_" + "secret_" + pick(31),
+            "dap" + "i" + pick(32, HEX), str(R.randint(10**8, 10**10 - 1)) + ":AA" + pick(33),
+        ]:
+            yield "vendor, new", token, "use " + token + " here"
+        hook = "discord.com/api/web" + "hooks/" + pick(18, string.digits) + "/" + pick(68)
+        yield "vendor, new", hook, "https://" + hook
+        azure = pick(86) + "=="
+        yield "vendor, new", azure, "AccountName=x;AccountKey=" + azure + ";Endpoint"
+        for text in ['password = "{}"', "API_KEY={}", "client_secret: {}", "SECRET_KEY='{}'",
+                     '"access_token": "{}"', "private_key={}"]:
+            value = mixed(32)
+            yield "generic random value", value, text.format(value)
+        bearer = mixed(40)
+        yield "Authorization header", bearer, "Authorization: Bearer " + bearer
+        yield "invisible characters", "\u200b".join([aws[:6], aws[6:]]), "key " + "\u200b".join([aws[:6], aws[6:]])
+        wide = "".join(chr(ord(c) + 0xFEE0) for c in gh)
+        yield "full-width letters", wide, "token " + wide
+        look = gh.replace("p", "\u0440", 1)
+        yield "look-alike letter", look, "token " + look
+        encoded = base64.b64encode(("GITHUB_TOKEN=" + gh).encode()).decode()
+        yield "Base64", encoded, "data: " + encoded
+
+
+def negatives():
+    words = ["get", "User", "Token", "from", "Store", "config", "value", "request", "session", "default"]
+    for _ in range(40):
+        yield "git hash", "commit " + pick(40, HEX)
+        yield "UUID", "request_id: " + str(uuid.UUID(int=R.getrandbits(128)))
+        yield "pagination cursor", '"NextToken": "' + mixed(48) + '"'
+        yield "pagination cursor", "next_page_token=" + mixed(48)
+        yield "UUID as token", "token = " + str(uuid.UUID(int=R.getrandbits(128)))
+        name = "".join(R.choice(words) for _ in range(4))
+        yield "code", "const token = " + name + "2(request);"
+        yield "code", "password: self." + name + "V2,"
+        yield "code", 'token = "' + name + '2"'
+        yield "path", "secret: /run/secrets/service-" + str(R.randint(1, 99)) + "/key.pem"
+        yield "variable", "API_KEY=${SERVICE_API_KEY_V2}"
+        yield "placeholder", 'api_key = "your-api-key-' + str(R.randint(1, 9)) + 'xxxxxxxx"'
+        yield "Base64 of prose", base64.b64encode(("The meeting is on day " + pick(3, string.digits) + " in room four.").encode()).decode()
+        yield "Base64 binary", base64.b64encode(bytes(R.getrandbits(8) for _ in range(200))).decode()
+        yield "integrity hash", "integrity sha512-" + base64.b64encode(bytes(R.getrandbits(8) for _ in range(64))).decode()
+        yield "prose", "Пароль не нужен, ask the Ｔｅａｍ about token budgets " + str(R.randint(100, 999))
+
+
+def main():
+    home = tempfile.mkdtemp()
+    env = {**os.environ, "CLIPBOARD_GUARD_HOME": home}
+
+    def high(text):
+        out = subprocess.run([BINARY, "scan"], input=text.encode(), capture_output=True, env=env, check=True)
+        return [f for f in json.loads(out.stdout) if f["level"] == "high"]
+
+    caught, total, noisy, clean = {}, {}, {}, {}
+    for kind, secret, text in positives():
+        start = text.index(secret)
+        total[kind] = total.get(kind, 0) + 1
+        # Every character of the secret has to be inside a finding.
+        covered = set()
+        for f in high(text):
+            covered.update(range(f["start"], f["end"]))
+        caught[kind] = caught.get(kind, 0) + set(range(start, start + len(secret))).issubset(covered)
+    for kind, text in negatives():
+        clean[kind] = clean.get(kind, 0) + 1
+        noisy[kind] = noisy.get(kind, 0) + bool(high(text))
+    print("caught (higher is better)")
+    for kind, n in total.items():
+        print(f"  {kind:26} {caught[kind]}/{n}")
+    print("blocked although harmless (lower is better)")
+    for kind, n in clean.items():
+        print(f"  {kind:26} {noisy[kind]}/{n}")
+    ok = sum(caught.values()) == sum(total.values()) and sum(noisy.values()) == 0
+    print(f"total: caught {sum(caught.values())}/{sum(total.values())}, false blocks {sum(noisy.values())}/{sum(clean.values())}")
+    sys.exit(0 if ok else 1)
+
+
+main()

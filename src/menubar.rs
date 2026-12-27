@@ -97,11 +97,13 @@ pub fn fill(menu: &NSMenu, watcher: &Watcher) {
     }
     separator();
 
+    add(menu, watcher, "Set Up AI Tools…", Some(sel!(askSetUp:)));
     add(menu, watcher, "Check for Updates…", Some(sel!(checkForUpdates:)));
     let daily = add(menu, watcher, "Check Daily", Some(sel!(toggleDailyCheck:)));
     if update_checks_enabled() {
         daily.setState(NSControlStateValueOn);
     }
     separator();
+    add(menu, watcher, "Uninstall…", Some(sel!(askUninstall:)));
     add(menu, watcher, "Quit Clipboard Guard", Some(sel!(quit:)));
 }

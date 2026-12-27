@@ -1,5 +1,6 @@
 //! Detection rules. The `regex` crate has no backtracking, so a scan is linear in the input.
 use crate::state::Allowlist;
+use crate::views;
 use regex::{Captures, Regex};
 use std::sync::OnceLock;
 
@@ -45,6 +46,8 @@ struct Rule {
     retry: bool,
     /// The match must not be the tail of a longer word.
     token: bool,
+    /// The pattern finds only the start of an unquoted value.
+    query: bool,
 }
 
 fn any(_: &str, _: &Captures, start: usize, end: usize) -> Option<usize> {
@@ -53,10 +56,15 @@ fn any(_: &str, _: &Captures, start: usize, end: usize) -> Option<usize> {
 
 fn rule(id: &'static str, name: &'static str, level: Level, anchors: &'static [&'static str], pattern: &str) -> Rule {
     let regex = Regex::new(pattern).expect("built-in pattern");
-    Rule { id, name, level, anchors, regex, group: 0, accept: any, retry: false, token: false }
+    Rule { id, name, level, anchors, regex, group: 0, accept: any, retry: false, token: false, query: false }
 }
 
 impl Rule {
+    fn new_assignment(id: &'static str, name: &'static str, level: Level, value: &str) -> Rule {
+        let mut new = rule(id, name, level, &[], &format!("{NAMES}{value}")).group(2);
+        new.query = value == UNQUOTED;
+        new
+    }
     fn group(mut self, group: usize) -> Rule {
         self.group = group;
         self
@@ -147,7 +155,7 @@ fn rules() -> &'static [Rule] {
     static RULES: OnceLock<Vec<Rule>> = OnceLock::new();
     RULES.get_or_init(|| {
         use Level::{High, Medium};
-        vec![
+        let mut all = vec![
             rule("private-key", "private key", High, &["PRIVATE KEY"],
                 r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|$)"),
             rule("jwt", "JWT / identity token", High, &["eyJ"],
@@ -165,13 +173,43 @@ fn rules() -> &'static [Rule] {
                 r"(?:(?:sk|rk)_(?:live|test)_|whsec_)[A-Za-z0-9]{16,}").token(),
             rule("anthropic-key", "Anthropic key", High, &["sk-ant-"], r"sk-ant-[A-Za-z0-9_-]{20,}").token(),
             rule("openai-key", "OpenAI key", High, &["sk-"],
-                r"sk-(?:(?:proj|svcacct|admin)-[A-Za-z0-9_-]{30,}|[A-Za-z0-9]{32,})").token(),
+                r"sk-(?:(?:proj|svcacct|admin)-[A-Za-z0-9_-]{30,}|or-v1-[a-f0-9]{64}|[A-Za-z0-9]{32,})").token(),
             rule("google-key", "Google key or token", High, &["AIza", "ya29.", "GOCSPX-"],
                 r"AIza[0-9A-Za-z_-]{35}|ya29\.[0-9A-Za-z_-]{30,}|GOCSPX-[A-Za-z0-9_-]{20,}").token(),
-            rule("url-password", "URL with a password", High, &["://"],
-                r#"[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@'"]*:([^/\s@'"]+)@"#)
+            rule("npm-token", "npm token", High, &["npm_"], r"npm_[A-Za-z0-9]{36}").token(),
+            rule("pypi-token", "PyPI token", High, &["pypi-"], r"pypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}").token(),
+            rule("huggingface-token", "Hugging Face token", High, &["hf_"], r"hf_[A-Za-z0-9]{34,}").token(),
+            rule("sendgrid-key", "SendGrid key", High, &["SG."], r"SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}").token(),
+            rule("shopify-token", "Shopify token", High, &["shp"], r"shp(?:at|ss|ca|pa)_[a-fA-F0-9]{32}").token(),
+            rule("digitalocean-token", "DigitalOcean token", High, &["_v1_"], r"do[opr]_v1_[a-f0-9]{64}").token(),
+            rule("groq-key", "Groq key", High, &["gsk_"], r"gsk_[A-Za-z0-9]{40,}").token(),
+            rule("linear-key", "Linear key", High, &["lin_api_"], r"lin_api_[A-Za-z0-9]{40}").token(),
+            rule("supabase-key", "Supabase secret key", High, &["sb_secret_"], r"sb_secret_[A-Za-z0-9_-]{20,}").token(),
+            rule("databricks-token", "Databricks token", High, &["dapi"], r"dapi[a-f0-9]{32}(?-u:\b)").token(),
+            rule("replicate-token", "Replicate token", High, &["r8_"], r"r8_[A-Za-z0-9]{37}").token(),
+            rule("xai-key", "xAI key", High, &["xai-"], r"xai-[A-Za-z0-9]{70,}").token(),
+            rule("notion-token", "Notion token", High, &["ntn_"], r"ntn_[A-Za-z0-9]{40,}").token(),
+            rule("grafana-token", "Grafana token", High, &["glsa_"], r"glsa_[A-Za-z0-9]{32}_[a-fA-F0-9]{8}").token(),
+            rule("postman-key", "Postman key", High, &["PMAK-"], r"PMAK-[a-f0-9]{24}-[a-f0-9]{34}").token(),
+            rule("twilio-key", "Twilio key", High, &["SK"], r"SK[a-f0-9]{32}(?-u:\b)").token(),
+            rule("telegram-token", "Telegram bot token", High, &[":AA"], r"[0-9]{8,10}:AA[A-Za-z0-9_-]{33}")
+                .accept(|text, _, start, end| (!prev(text, start).is_some_and(|c| c.is_ascii_digit())).then_some(end - start)),
+            rule("discord-webhook", "Discord webhook", High, &["/api/webhooks/"],
+                r"discord(?:app)?\.com/api/webhooks/[0-9]{16,20}/[A-Za-z0-9_-]{60,}"),
+            rule("azure-key", "Azure access key", High, &["AccountKey=", "SharedAccessKey="],
+                r"(?:AccountKey|SharedAccessKey)=([A-Za-z0-9+/]{43,86}={1,2})")
+                .group(1),
+            rule("authorization-header", "Authorization header", High, &[],
+                r#"(?i)authorization["']?[ \t]*[:=][ \t]*["']?(?:bearer|basic|token|apikey)[ \t]+([A-Za-z0-9._~+/=-]{16,})"#)
                 .group(1)
-                .accept(|_, m, start, end| (!is_url_placeholder(&m[1])).then_some(end - start)),
+                .accept(|_, m, start, end| is_random(&m[1]).then_some(end - start)),
+            rule("url-password", "URL with a password", High, &["://"],
+                r#"[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@'"]*:([^/\s'"?#]+|[^/\s'"@]+)@"#)
+                .group(1)
+                .accept(|_, m, start, end| {
+                    let port = m[1].split_once(['?', '#']).is_some_and(|(before, _)| before.bytes().all(|b| b.is_ascii_digit()));
+                    (!port && !is_url_placeholder(&m[1])).then_some(end - start)
+                }),
             rule("card-number", "card number", High, &[], r"[0-9](?:[ -]?[0-9]){12,18}")
                 .accept(|text, _, start, end| {
                     let mut before = text[..start].chars().rev();
@@ -208,15 +246,6 @@ fn rules() -> &'static [Rule] {
             rule("iban", "IBAN", High, &[], r"[A-Z]{2}[0-9]{2}(?: ?[A-Z0-9]){11,30}")
                 .accept(|text, _, start, end| iban_length(&text[start..end]).filter(|_| starts_token(text, start)))
                 .retry(),
-            rule("assignment", "password or secret assignment", Medium, &[],
-                r#"(?i)(?:password|passwd|pwd|secret|token|api[_-]?key)["']?[ \t]*(?::=|=>|[:=])[ \t]*(["']?)([^\s"',;]{6,})"#)
-                .group(2)
-                .accept(|_, m, start, end| {
-                    let value = &m[2];
-                    // Unquoted words and dotted names are almost always code, not secrets.
-                    let code = m[1].is_empty() && value.chars().all(|c| c.is_ascii_alphabetic() || "_.[]?!|&<>-".contains(c));
-                    (!code && !is_placeholder(value)).then_some(end - start)
-                }),
             rule("aws-secret-key", "AWS secret key", High, &[],
                 r"(?i:aws_?secret_?(?:access_?)?key|secretaccesskey)[^A-Za-z0-9/+]{1,10}([A-Za-z0-9/+]{40})")
                 .group(1)
@@ -245,8 +274,96 @@ fn rules() -> &'static [Rule] {
                     (!glued && !number_continues(text, end) && is_german_tax_id(&text[start..end])).then_some(end - start)
                 })
                 .retry(),
-        ]
+        ];
+        for value in [QUOTED_DOUBLE, QUOTED_SINGLE, UNQUOTED] {
+            all.push(
+                Rule::new_assignment("assignment", "password or secret assignment", Medium, value)
+                    .accept(|text, m, start, end| {
+                        let value = &text[start..end];
+                        // Unquoted words and dotted names are almost always code, not secrets.
+                        let code = m[1].is_empty() && value.chars().all(|c| c.is_ascii_alphabetic() || "_.[]?!|<>-".contains(c));
+                        (value.len() >= 6 && !code && !is_placeholder(value)).then_some(end - start)
+                    }),
+            );
+            all.push(
+                Rule::new_assignment("secret-value", "random-looking secret", High, value).accept(|text, m, start, end| {
+                    // Pagination and sync cursors, such as "NextToken", are not secrets.
+                    let before = &text.as_bytes()[..m.get(0).map_or(0, |whole| whole.start())];
+                    let before = before.strip_suffix(b"_").or_else(|| before.strip_suffix(b"-")).unwrap_or(before);
+                    let cursor = [&b"next"[..], b"page", b"continuation", b"sync"]
+                        .iter()
+                        .any(|word| before.len() >= word.len() && before[before.len() - word.len()..].eq_ignore_ascii_case(word));
+                    (!cursor && is_random(&text[start..end])).then_some(end - start)
+                }),
+            );
+        }
+        all
     })
+}
+
+/// `name = value` for names that usually hold a secret. Group 1 is the quote, group 2 the value.
+const NAMES: &str = concat!(
+    r#"(?i)(?:password|passwd|pwd|secret(?:[_-]?(?:access[_-]?)?key)?|token|api[_-]?key|"#,
+    r#"access[_-]?key|private[_-]?key|auth[_-]?key|credential)["']?[ \t]*(?::=|=>|[:=])[ \t]*"#
+);
+/// A quoted value may hold spaces, commas and semicolons: all of it up to the quote is the value.
+const QUOTED_DOUBLE: &str = r#"(")([^\s"\\](?:\\.|[^"\\\r\n]){5,})"#;
+const QUOTED_SINGLE: &str = r#"(')([^\s'\\](?:\\.|[^'\\\r\n]){5,})"#;
+/// Only the first character: `value_end` reads the rest.
+const UNQUOTED: &str = r#"()([^\s"',;])"#;
+
+/// Where an unquoted value starting at `start` ends: at a space, quote, comma or semicolon,
+/// or where the next URL query parameter starts, as in "1&api_key=...". A lone `&` belongs to it.
+fn value_end(text: &str, start: usize) -> usize {
+    let parameter = |rest: &str| {
+        let name = rest.bytes().take(41).take_while(|b| b.is_ascii_alphanumeric() || b"_.[]-".contains(b)).count();
+        (1..=40).contains(&name) && rest.as_bytes().get(name) == Some(&b'=')
+    };
+    text[start..]
+        .char_indices()
+        .find(|&(i, c)| c.is_whitespace() || "\"',;".contains(c) || (c == '&' && parameter(&text[start + i + 1..])))
+        .map_or(text.len(), |(i, _)| start + i)
+}
+
+/// Bits per character (Shannon).
+fn entropy(value: &str) -> f64 {
+    let mut counts = [0u32; 256];
+    value.bytes().for_each(|b| counts[b as usize] += 1);
+    let length = value.len() as f64;
+    counts.iter().filter(|c| **c > 0).map(|c| f64::from(*c) / length).map(|p| -p * p.log2()).sum()
+}
+
+fn is_uuid(value: &str) -> bool {
+    value.len() == 36
+        && value.bytes().enumerate().all(|(i, b)| if [8, 13, 18, 23].contains(&i) { b == b'-' } else { b.is_ascii_hexdigit() })
+}
+
+/// True if most of the value reads as words, as in `getUserToken2` or `my_service_key_v2`.
+fn mostly_words(value: &str) -> bool {
+    let in_words: usize = value
+        .split(|c: char| !c.is_ascii_lowercase())
+        .filter(|run| run.len() >= 3 && run.bytes().any(|b| b"aeiouy".contains(&b)))
+        .map(str::len)
+        .sum();
+    in_words * 2 >= value.len()
+}
+
+/// Looks like a generated key, not like a name, path, identifier or placeholder.
+fn is_random(value: &str) -> bool {
+    if value.contains(char::is_whitespace) {
+        return !is_placeholder(value) && value.split_whitespace().any(is_random);
+    }
+    if value.len() < 16 || !value.is_ascii() || is_placeholder(value) || is_uuid(value) || value.contains("://")
+        || ["/", "./", "../", "~/"].iter().any(|path| value.starts_with(path))
+        || !value.bytes().any(|b| b.is_ascii_digit()) || !value.bytes().any(|b| b.is_ascii_alphabetic())
+    {
+        return false;
+    }
+    if value.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return value.len() >= 32 && entropy(value) >= 3.0;
+    }
+    let digit_runs = value.split(|c: char| !c.is_ascii_digit()).filter(|run| !run.is_empty()).count();
+    entropy(value) >= 3.5 && (digit_runs >= 3 || !mostly_words(value))
 }
 
 fn is_placeholder(value: &str) -> bool {
@@ -387,6 +504,29 @@ fn is_german_tax_id(value: &str) -> bool {
 
 /// Findings in order of position, never overlapping.
 pub fn scan(text: &str, allow: &Allowlist) -> Vec<Finding> {
+    let mut all = matches(text, allow);
+    if let Some(view) = views::cleaned(text) {
+        all.extend(matches(&view.text, allow).into_iter().map(|f| {
+            let (start, end) = view.original(f.start, f.end);
+            Finding { start, end, ..f }
+        }));
+    }
+    all.extend(encoded(text, allow));
+    merge(all)
+}
+
+/// Base64 runs that decode to something high-level. The whole run is the finding.
+fn encoded(text: &str, allow: &Allowlist) -> Vec<Finding> {
+    static RUN: OnceLock<Regex> = OnceLock::new();
+    let run = RUN.get_or_init(|| Regex::new(r"[A-Za-z0-9+/_-]{24,}={0,2}").expect("built-in pattern"));
+    run.find_iter(text)
+        .filter(|m| m.len() <= 1 << 20)
+        .filter(|m| views::decoded(m.as_str()).is_some_and(|d| matches(&d, allow).iter().any(|f| f.level == Level::High)))
+        .map(|m| Finding { rule: "encoded-secret", name: "Base64-encoded secret", level: Level::High, start: m.start(), end: m.end() })
+        .collect()
+}
+
+fn matches(text: &str, allow: &Allowlist) -> Vec<Finding> {
     let mut all = Vec::new();
     for rule in rules() {
         if !rule.anchors.is_empty() && !rule.anchors.iter().any(|a| text.contains(a)) {
@@ -397,16 +537,20 @@ pub fn scan(text: &str, allow: &Allowlist) -> Vec<Finding> {
             let Some(m) = rule.regex.captures_at(text, at) else { break };
             let whole = m.get(0).expect("match");
             let part = m.get(rule.group).unwrap_or(whole);
+            let part_end = if rule.query { value_end(text, part.start()) } else { part.end() };
             let length = if rule.token && !starts_token(text, part.start()) {
                 None
             } else {
-                (rule.accept)(text, &m, part.start(), part.end())
+                (rule.accept)(text, &m, part.start(), part_end)
             };
             let found = length.filter(|len| !allow.contains(&text[part.start()..part.start() + len], rule.id));
             if let Some(len) = found {
                 all.push(Finding { rule: rule.id, name: rule.name, level: rule.level, start: part.start(), end: part.start() + len });
             }
-            at = if let (Some(len), true) = (length, rule.retry) {
+            at = if rule.query {
+                // What follows the value, such as the next parameter, is looked at on its own.
+                part_end.max(whole.end())
+            } else if let (Some(len), true) = (length, rule.retry) {
                 // A second card or IBAN may start inside what the pattern over-matched.
                 part.start() + len
             } else if length.is_none() && rule.retry {
@@ -419,6 +563,10 @@ pub fn scan(text: &str, allow: &Allowlist) -> Vec<Finding> {
         }
     }
 
+    all
+}
+
+fn merge(mut all: Vec<Finding>) -> Vec<Finding> {
     // Overlapping findings are merged so that redaction never leaves a tail behind.
     all.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)));
     let mut merged: Vec<Finding> = Vec::new();
@@ -426,7 +574,9 @@ pub fn scan(text: &str, allow: &Allowlist) -> Vec<Finding> {
         match merged.last_mut() {
             Some(last) if finding.start < last.end => {
                 let end = last.end.max(finding.end);
-                if last.level == Level::Medium && finding.level == Level::High {
+                // The higher level wins, and a rule that names the key beats a generic one.
+                let generic = |f: &Finding| ["assignment", "secret-value", "authorization-header"].contains(&f.rule);
+                if finding.level == Level::High && (last.level == Level::Medium || generic(last) && !generic(&finding)) {
                     *last = Finding { start: last.start, ..finding };
                 }
                 last.end = end;
@@ -435,4 +585,49 @@ pub fn scan(text: &str, allow: &Allowlist) -> Vec<Finding> {
         }
     }
     merged
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What redaction would leave of `text`. Secrets are put together here so that no scanner,
+    /// this one included, takes the source file for a leak.
+    fn redacted(text: &str) -> String {
+        let mut out = text.to_string();
+        for f in scan(text, &Allowlist::default()).iter().rev().filter(|f| f.level == Level::High) {
+            out.replace_range(f.start..f.end, "*");
+        }
+        out
+    }
+
+    #[test]
+    fn repeated_parameters_are_scanned_in_one_pass() {
+        let text = "token=abc123&".repeat(80_000);
+        let started = std::time::Instant::now();
+        scan(&text, &Allowlist::default());
+        assert!(started.elapsed().as_secs() < 3, "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn nothing_is_left_of_secrets_in_awkward_places() {
+        let key = ["Zq8Lm2Np5Rs7", "Tv9Wx3Yb"].concat();
+        let cases = [
+            (format!("?page_token=10&api_key={key}"), "?page_token=10&api_key=*".to_string()),
+            (format!("token=undefined&password={key}"), "token=undefined&password=*".to_string()),
+            (format!("api_key={key}&page=2"), "api_key=*&page=2".to_string()),
+            (format!("api_key={key}&x{key}"), "api_key=*".to_string()),
+            (format!("API_SECRET=\"{key},Yb7;Hn Q4\""), "API_SECRET=\"*\"".to_string()),
+            (format!("bot123456789:{}/getMe", ["AA", &"b7".repeat(16), "c"].concat()), "bot*/getMe".to_string()),
+            (format!("postgres://admin:{}@localhost/app", "Pa#ss?9x"), "postgres://admin:*@localhost/app".to_string()),
+            ("http://localhost:8080?to=someone@localhost".to_string(), "http://localhost:8080?to=someone@localhost".to_string()),
+            (format!("{{\"password\": \"{}\\\"{}\"}}", "Zq8Lm2Np5Rs7", "Tv9Wx3Yb"), "{\"password\": \"*\"}".to_string()),
+            ("\"password\": \"Must be 8-64 characters with 1 digit\"".to_string(), "\"password\": \"Must be 8-64 characters with 1 digit\"".to_string()),
+            ("token: \"expired on 2026-12-27, please log in again\"".to_string(), "token: \"expired on 2026-12-27, please log in again\"".to_string()),
+            (format!("postgres://admin:{}@Secret9@localhost/x", "pw1"), "postgres://admin:*@localhost/x".to_string()),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(redacted(&text), expected, "{text}");
+        }
+    }
 }

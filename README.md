@@ -4,7 +4,35 @@ Keeps secrets and personal data out of AI coding harnesses on macOS and Linux. I
 
 Scanning is local: no LLM, no network. The same text and rules always give the same verdict, and clipboard content is never written to disk or logs. The only thing that goes online is the [update check](#updates).
 
+**[Install](#install)** · [What it detects](#what-it-detects) · [Menu](#menu-bar-and-tray-icon) · [Updates](#updates) · [Security](#security) · [Changelog](CHANGELOG.md)
+
+## New in 2.0
+
+- A macOS app with a `.dmg` installer, and an application menu entry on Linux.
+- Many more key formats, and random-looking passwords and tokens are now blocked, not only warned about.
+- Secrets hidden with Base64, invisible characters or look-alike letters are found.
+
+Everything else, version by version, is in the [changelog](CHANGELOG.md).
+
 ## Install
+
+### macOS app
+
+1. Download **Clipboard-Guard.dmg** from the [latest release](https://github.com/SagarMarthandan/Clipboard-Guard/releases/latest), open it and drag **Clipboard Guard** onto **Applications**.
+2. Open it from Applications. The app is **not notarized by Apple** (that needs a paid developer account), so macOS refuses the first time. Go to **System Settings > Privacy & Security**, scroll down and click **Open Anyway**.
+3. The icon appears in the menu bar. It asks before it changes the settings of any AI tool.
+
+Opening the app again brings the icon back after **Quit**. To remove it, choose **Uninstall…** in the menu **before** moving the app to the Bin.
+
+### Linux
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/SagarMarthandan/Clipboard-Guard/main/install.sh | sh
+```
+
+This adds **Clipboard Guard** to your application menu, with its icon, and starts the tray icon. Set up your AI tools from the tray menu, or with `clipboard-guard install`.
+
+### Command line (macOS and Linux)
 
 Pick one:
 
@@ -30,7 +58,14 @@ clipboard-guard status
 
 It backs up any settings file before changing it (`*.bak-clipboard-guard-*`, readable only by you). Those copies can contain tokens from your settings, so delete them once you are happy.
 
-> **Run `clipboard-guard uninstall` before removing the program.** The Claude Code hooks block your prompt if the program is missing.
+> **Run `clipboard-guard uninstall`, or choose Uninstall… in the menu, before removing the program.** The Claude Code hooks block your prompt if the program is missing.
+
+### Upgrading from 0.1.x
+
+- **Command line:** `clipboard-guard update`, or **Update now** in the panel. On Linux, then run `clipboard-guard install watcher` once.
+- **Moving to the macOS app:** install it as above and open it. Accept the offer to set up the tools that still use your old copy, or choose **Set Up AI Tools…** in the menu. Remove the old program only after that, and **do not run `clipboard-guard uninstall`** for it: that would remove the app's setup too. Delete only the old program (`rm ~/.local/bin/clipboard-guard`, `cargo uninstall clipboard-guard` or `brew uninstall clipboard-guard`).
+
+Restart open harness sessions afterwards. If you are told that the Codex hooks changed, run `/hooks` in Codex.
 
 ## What each harness gets
 
@@ -51,15 +86,23 @@ In Claude Code, Codex and the others, a secret you type can still be saved in lo
 
 | Level | Examples | Behaviour |
 |---|---|---|
-| High | Private keys, JWTs, AWS / GitHub / GitLab / Slack / Stripe / OpenAI / Anthropic / Google / Apple tokens and keys, URLs with passwords, card numbers, IBANs; password-manager items (clipboard only) | Blocked or redacted; clipboard warns on copy and on switching apps |
-| Medium | `password=` assignments, password hashes, emails, phone numbers, German tax IDs | Never blocked or redacted. You are warned about your own prompts and the clipboard, not about tool output |
+| High | Private keys, JWTs; keys and tokens from AWS, GitHub, GitLab, Slack, Stripe, OpenAI, Anthropic, Google, Apple, Azure, npm, PyPI, Hugging Face, SendGrid, Shopify, DigitalOcean and others; `Authorization` headers; random-looking values after names such as `password=` or `API_KEY:`; URLs with passwords, card numbers, IBANs; password-manager items (clipboard only) | Blocked or redacted; clipboard warns on copy and on switching apps |
+| Medium | Other `password=` assignments, password hashes, emails, phone numbers, German tax IDs | Never blocked or redacted. You are warned about your own prompts and the clipboard, not about tool output |
+
+High-level secrets are also found when they are Base64-encoded, or split with invisible characters or written with look-alike or full-width letters.
+
+A value is **random-looking** when it has at least 16 characters with letters and digits, high entropy, and does not read as words, a path, a UUID or a placeholder. In a value with spaces, one of its words has to qualify by itself. Expect an occasional false block, for example on a made-up key in test data. Turning a value into a placeholder such as `<key>` or `your-key` avoids it.
+
+The rules follow published work on where secret scanners fail: [a comparison of scanners](https://arxiv.org/abs/2307.00714) (generic patterns cause false alarms, thin rule sets cause misses), [SecretSifter](https://arxiv.org/abs/2611.28168) (entropy plus noise filters), [Polaris-Mist](https://arxiv.org/abs/2612.00074) (look-alike and invisible characters) and [studies](https://arxiv.org/abs/2604.03070) [of encoded leaks](https://arxiv.org/abs/2606.04141). `python3 tests/corpus.py` measures them on generated fake secrets and harmless look-alikes.
 
 ## Menu bar and tray icon
 
-`clipboard-guard install watcher` adds the icon and starts it at login.
+The macOS app, the Linux install script and `clipboard-guard install watcher` add the icon and start it at login.
 
 | Menu | macOS (menu bar) | Linux (tray) |
 |---|---|---|
+| Set up your AI tools | Yes | Yes |
+| Uninstall | Yes | `clipboard-guard uninstall` |
 | Pause or resume clipboard warnings (10 minutes, 1 hour, 8 hours, until resumed) | Yes | No clipboard warning on Linux |
 | Alert counts | Yes | No clipboard warning on Linux |
 | Which harnesses are set up | | Yes |
@@ -68,7 +111,7 @@ In Claude Code, Codex and the others, a secret you type can still be saved in lo
 
 The icon is dimmed while warnings are paused. Pausing never switches off blocking or redaction in your harnesses. After **Quit**, the icon comes back at your next login, or right away with `clipboard-guard install watcher`.
 
-On Linux the icon needs a desktop with StatusNotifierItem support, such as KDE Plasma. GNOME needs the [AppIndicator extension](https://extensions.gnome.org/extension/615/appindicator-support/). It has been tested against a stand-in tray host on a real D-Bus session, **not yet on a real desktop**. If you already had Clipboard Guard, run `clipboard-guard install watcher` once to add it.
+On Linux the icon needs a desktop with StatusNotifierItem support, such as KDE Plasma. GNOME needs the [AppIndicator extension](https://extensions.gnome.org/extension/615/appindicator-support/). It has been tested against a stand-in tray host on a real D-Bus session, **not yet on a real desktop**. If you already had Clipboard Guard on Linux, run `clipboard-guard install watcher` once to add the icon and the application menu entry.
 
 ## Clipboard warning (macOS)
 
@@ -88,7 +131,7 @@ clipboard-guard update --check  # only look
 clipboard-guard update off      # stop the daily check (`on` resumes)
 ```
 
-An update downloads the release over HTTPS, verifies its checksum, replaces the program in one step and rewrites the hooks and adapters you already have set up. Restart open harness sessions afterwards. If an update changes the Codex hooks, you are told to trust them again with `/hooks`. Homebrew and npm installs are left to those tools, and you are told which command to run. `v0.1.2` is the first version that can update itself.
+An update downloads the release over HTTPS, verifies its checksum, replaces the program in one step (the whole app, if you installed the app) and rewrites the hooks and adapters you already have set up. Restart open harness sessions afterwards. If an update changes the Codex hooks, you are told to trust them again with `/hooks`. Homebrew and npm installs are left to those tools, and you are told which command to run. `v0.1.2` is the first version that can update itself.
 
 ## Resource use
 
@@ -99,8 +142,8 @@ Measured on macOS 27, Apple silicon.
 | Clipboard watcher memory | About 11 MB after starting and about 20 MB after using the menu or showing warnings, as shown in Activity Monitor |
 | Clipboard watcher CPU | 0% when idle; about 1 second of CPU time per hour |
 | One harness check | About 11 MB for about 10 ms, then the process exits |
-| Scanning 1 MB of text | About 15 ms |
-| Program on disk | About 1.9 MB (about 4 MB on Linux, which includes the tray) |
+| Scanning 1 MB of text | About 20 ms |
+| Program on disk | About 2 MB (about 4 MB for the macOS app, which holds both processor types, and about 4 MB on Linux) |
 
 The watcher checks every 0.4 seconds whether the clipboard changed, and reads it only when it did. `ps` shows a larger number (about 70 MB) because it counts system libraries shared with other apps.
 
@@ -112,9 +155,9 @@ A tool that reads your clipboard in the background should be easy to check.
 |---|---|
 | Scanning and harness hooks use no network. The program contains no internet code (the Linux tray talks to your desktop over the local D-Bus); the update check runs `/usr/bin/curl`, only against this repository's releases | `src/update.rs`. Turn it off with `clipboard-guard update off` |
 | The update check sends nothing about you or your clipboard | It requests one GitHub address. GitHub sees your IP address, as for any download |
-| Starts only `launchctl`, `curl`, `tar` and itself | Search `src/` for `Command::new` |
+| Starts only `launchctl`, `curl`, `tar`, itself, and `osascript` for the app's start-up error dialog | Search `src/` for `Command::new` |
 | Runs as your user. No administrator rights, no Accessibility permission | `src/install.rs` |
-| Clipboard text is never saved or logged. Stored: alert counts, the pause time, an empty marker file, the update on/off switch, the tray's process number (Linux), and salted hashes of values you allow | Look in `~/.config/clipboard-guard` and `~/Library/Logs/clipboard-guard.log` |
+| Clipboard text is never saved or logged. Stored: alert counts, the pause time, two marker files (first-launch question asked, and a Claude setting that was added), the update on/off switch, the icon's process number, and salted hashes of values you allow | Look in `~/.config/clipboard-guard` and `~/Library/Logs/clipboard-guard.log` |
 | Small dependency set, locked to exact versions (the Linux tray adds a D-Bus library and its dependencies) | `Cargo.toml`, `Cargo.lock` |
 
 The panel shows the first four and last two characters of most findings, so you can tell which one it is. Passwords and private keys show nothing.
@@ -129,6 +172,8 @@ The panel shows the first four and last two characters of most findings, so you 
 - In Claude Code, the output of a failed command cannot be redacted. You get a warning.
 - Codex and DeepSeek Harness carry on if a hook crashes or times out, and so does Claude Code for tool output.
 - The allowlist hashes are not strong protection for a phone number if someone can read your files.
+
+**The macOS app** has an ad-hoc signature and is not notarized, so Apple has not checked it and macOS cannot tell you who built it. Verify the download with `gh attestation verify Clipboard-Guard.dmg --repo SagarMarthandan/Clipboard-Guard`.
 
 **Downloads.** Use `v0.1.2` or later; `v0.1.0` was built before the fixes above.
 
@@ -163,10 +208,16 @@ Found a problem? Please open an issue, without real secrets in it.
 
 ```sh
 cargo build --release
+# macOS app and .dmg: packaging/macos-app.sh <version> <arm64 binary> <x86_64 binary> <out dir>
 cargo test --release
+python3 tests/corpus.py
 python3 tests/test_scan.py
 node tests/test_adapters.mjs
 ```
+
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md) for every version since 0.1.0.
 
 ## License
 

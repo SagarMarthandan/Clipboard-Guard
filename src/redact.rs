@@ -1,6 +1,7 @@
 //! Redaction of nested JSON, shared by every adapter.
 use crate::rules::{scan, Level};
 use crate::state::Allowlist;
+use crate::views;
 use regex::Regex;
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
@@ -55,7 +56,10 @@ fn is_binary(s: &str) -> bool {
         }
         _ => s,
     };
-    body.len() >= 256 && body.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b))
+    body.len() >= 256
+        && body.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b))
+        // Encoded text, such as a whole .env file, is scanned.
+        && views::decoded(body).is_none()
 }
 
 /// Some secrets are only recognisable next to their name, as in {"SecretAccessKey": "..."}.

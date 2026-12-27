@@ -5,8 +5,11 @@ mod redact;
 mod rules;
 mod state;
 mod update;
+mod views;
 #[cfg(target_os = "linux")]
 mod tray;
+#[cfg(target_os = "macos")]
+mod app;
 #[cfg(target_os = "macos")]
 mod hotkey;
 #[cfg(target_os = "macos")]
@@ -132,6 +135,12 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let rest: Vec<&str> = args.iter().skip(1).map(String::as_str).collect();
     let allow = state::Allowlist::load;
+    // Finder opens an app with no arguments (old systems add a process serial number).
+    #[cfg(target_os = "macos")]
+    if args.first().is_none_or(|a| a.starts_with("-psn_")) && app::bundle().is_some() {
+        app::open();
+        return;
+    }
     match args.first().map(String::as_str) {
         Some("scan") => {
             let text = String::from_utf8_lossy(&stdin()).into_owned();
