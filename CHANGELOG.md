@@ -2,6 +2,12 @@
 
 All notable changes to Clipboard Guard, newest first. Versions follow [semantic versioning](https://semver.org).
 
+## [2.1.0] - 2026-12-27
+
+### Added
+
+- **Protect AI Tools** in the macOS and Linux menus switches blocking and redaction in your AI tools off and on. It is back on whenever the icon starts.
+
 ## [2.0.0] - 2026-12-27
 
 ### Read before upgrading
@@ -92,6 +98,7 @@ First release.
 - `install`, `uninstall`, `status`, `pause`, `allow`, `counts` and `scan` commands.
 - Install script, Cargo and Homebrew installation on macOS and Linux.
 
+[2.1.0]: https://github.com/SagarMarthandan/Clipboard-Guard/releases/tag/v2.1.0
 [2.0.0]: https://github.com/SagarMarthandan/Clipboard-Guard/releases/tag/v2.0.0
 [0.1.3]: https://github.com/SagarMarthandan/Clipboard-Guard/releases/tag/v0.1.3
 [0.1.2]: https://github.com/SagarMarthandan/Clipboard-Guard/releases/tag/v0.1.2

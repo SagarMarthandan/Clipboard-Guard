@@ -302,5 +302,27 @@ class HermesPlugin(unittest.TestCase):
         self.assertIn("withheld", self.load("/nonexistent")["transform_tool_result"](result=key))
 
 
+class Switch(unittest.TestCase):
+    """The "Protect AI Tools" switch, which only the menu writes."""
+
+    def hook(self, event, home):
+        env = {**os.environ, "CLIPBOARD_GUARD_HOME": home}
+        out = subprocess.run([BINARY, "hook", "claude"], input=json.dumps(event).encode(), capture_output=True, check=True, env=env)
+        return out.stdout
+
+    def test_off_and_on(self):
+        key = j("AKIA", "ABCDEFGH12345678")
+        prompt = {"hook_event_name": "UserPromptSubmit", "prompt": key}
+        result = {"hook_event_name": "PostToolUse", "tool_response": {"stdout": key}}
+        write = {"hook_event_name": "PreToolUse", "tool_input": {"content": "[REDACTED by clipboard-guard: AWS access key]"}}
+        with tempfile.TemporaryDirectory() as home:
+            for on in (True, False, True):
+                with open(os.path.join(home, "protection.json"), "w") as file:
+                    json.dump({"on": on}, file)
+                self.assertEqual(bool(self.hook(prompt, home)), on)
+                self.assertEqual(bool(self.hook(result, home)), on)
+                self.assertTrue(self.hook(write, home), "a marker never overwrites a secret")
+
+
 if __name__ == "__main__":
     unittest.main()

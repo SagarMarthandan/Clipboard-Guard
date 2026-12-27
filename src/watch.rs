@@ -6,7 +6,7 @@ use crate::menubar::MenuBar;
 use crate::rules::{scan, Level};
 use crate::app;
 use crate::state::{
-    count_alert, now, pause, paused_until, set_setup_asked, set_update_checks, setup_asked, single_instance,
+    count_alert, now, pause, paused_until, protection_on, set_protection, set_setup_asked, set_update_checks, setup_asked, single_instance,
     update_checks_enabled, Allowlist,
 };
 use crate::update;
@@ -185,6 +185,7 @@ define_class!(
             self.poll_updates();
             if let Some(menu_bar) = &self.ivars().borrow().menu_bar {
                 menu_bar.set_paused(now() < paused_until());
+                menu_bar.set_unprotected(!protection_on());
             }
         }
 
@@ -250,6 +251,13 @@ define_class!(
         fn resume(&self, _sender: &AnyObject) {
             if let Err(error) = pause(0.0) {
                 self.notice("Could not resume", &error.to_string(), true);
+            }
+        }
+
+        #[unsafe(method(toggleProtection:))]
+        fn toggle_protection(&self, _sender: &AnyObject) {
+            if let Err(error) = set_protection(!protection_on()) {
+                self.notice("Could not save the setting", &error.to_string(), true);
             }
         }
 
@@ -320,6 +328,8 @@ define_class!(
 
         #[unsafe(method(quit:))]
         fn quit(&self, _sender: &AnyObject) {
+            // Protection is never off without an icon that shows it.
+            let _ = set_protection(true);
             // launchd would start it again after a plain exit.
             install::stop_watcher();
             std::process::exit(0);
@@ -680,6 +690,8 @@ pub fn run() {
             None
         }
     };
+    // Switching off lasts only as long as the icon that shows it.
+    let _ = set_protection(true);
     let mtm = MainThreadMarker::new().expect("watch runs on the main thread");
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);

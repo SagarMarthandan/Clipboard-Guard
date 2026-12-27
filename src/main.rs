@@ -65,13 +65,17 @@ fn on_big_stack(work: impl FnOnce() + Send + 'static) {
 
 fn run_hook(dialect: hook::Dialect) {
     let input = stdin();
+    let on = state::protection_on();
     match parse::json(&input) {
+        // Switched off, only the check that stops a marker overwriting a real secret stays.
+        Some(value) if !on && value["hook_event_name"] != "PreToolUse" => {}
         Some(value) => {
             if let Some(reply) = hook::reply(&value, dialect, &state::Allowlist::load()) {
                 emit(&reply);
             }
         }
         // The tool has already run, so failing quietly would show its output to the model.
+        None if !on => {}
         None if hook::is_tool_result(&input) => emit(&hook::unscanned_result(dialect)),
         None => fail("clipboard-guard could not read the hook input"),
     }
@@ -157,8 +161,12 @@ fn main() {
         Some("redact") => on_big_stack(|| {
             let Some(mut value) = parse::json(&stdin()) else { fail("expected JSON on stdin") };
             let mut found = redact::Found::default();
-            redact::value(&mut value, &state::Allowlist::load(), &mut found);
-            emit(&json!({"value": value, "high": found.high, "medium": found.medium}));
+            let on = state::protection_on();
+            if on {
+                redact::value(&mut value, &state::Allowlist::load(), &mut found);
+            }
+            // "off" tells the adapters not to remember this as clean.
+            emit(&json!({"value": value, "high": found.high, "medium": found.medium, "off": !on}));
         }),
         Some("hook") => {
             let dialect = match rest.first() {

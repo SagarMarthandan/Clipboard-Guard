@@ -1,12 +1,12 @@
 //! The menu bar icon and its menu. The actions are methods on the watcher.
-use crate::state::{counts, now, pause_status, paused_until, update_checks_enabled};
+use crate::state::{counts, now, pause_status, paused_until, protection_on, update_checks_enabled};
 use crate::update;
 use crate::watch::Watcher;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{sel, AnyThread, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSControlStateValueOn, NSImage, NSMenu, NSMenuItem, NSStatusBar, NSStatusItem, NSVariableStatusItemLength,
+    NSCellImagePosition, NSControlStateValueOn, NSImage, NSMenu, NSMenuItem, NSStatusBar, NSStatusItem, NSVariableStatusItemLength,
 };
 use objc2_foundation::{NSData, NSSize, NSString};
 
@@ -44,6 +44,19 @@ impl MenuBar {
     }
 }
 
+impl MenuBar {
+    /// "Off" next to the icon while the AI tools are not protected.
+    pub fn set_unprotected(&self, unprotected: bool) {
+        if let Some(button) = self.item.button(self.mtm) {
+            let title = if unprotected { " Off" } else { "" };
+            if button.title().to_string() != title {
+                button.setTitle(&NSString::from_str(title));
+                button.setImagePosition(if unprotected { NSCellImagePosition::ImageLeft } else { NSCellImagePosition::ImageOnly });
+            }
+        }
+    }
+}
+
 /// An item with no action is a greyed-out line of text.
 fn add(menu: &NSMenu, watcher: &Watcher, title: &str, action: Option<Sel>) -> Retained<NSMenuItem> {
     // SAFETY: every selector passed in is defined on the watcher with one sender argument, and
@@ -76,6 +89,15 @@ pub fn fill(menu: &NSMenu, watcher: &Watcher) {
     let left = paused_until() - now();
     add(menu, watcher, &format!("Clipboard Guard {}", update::CURRENT), None);
     add(menu, watcher, &pause_status(left), None);
+    separator();
+
+    let protected = protection_on();
+    let protect = add(menu, watcher, "Protect AI Tools", Some(sel!(toggleProtection:)));
+    if protected {
+        protect.setState(NSControlStateValueOn);
+    } else {
+        add(menu, watcher, "Secrets can reach your AI tools", None);
+    }
     separator();
 
     if left > 0.0 {

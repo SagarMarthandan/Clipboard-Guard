@@ -6,7 +6,7 @@ const BINARY = "__CLIPBOARD_GUARD_BIN__";
 const MARKER = /\[REDACTED by clipboard-guard: [A-Za-z][^\]$\n]*\]/;
 const UNSCANNED = "[withheld: clipboard-guard could not scan this]";
 
-type Scan = { value: any; high: string[]; medium: string[] };
+type Scan = { value: any; high: string[]; medium: string[]; off?: boolean };
 
 function scan(value: unknown): Promise<Scan | undefined> {
   return new Promise((resolve) => {
@@ -65,15 +65,17 @@ export default function (pi: any) {
     if (fresh.length) {
       const result = await scan(fresh.map((k) => JSON.parse(k)));
       if (!result) return { messages: messages.map((m, i) => (keys[i] === undefined ? m : withhold(m))) };
-      fresh.forEach((key, i) => cache.set(key, JSON.stringify(result.value[i])));
+      // Nothing is remembered while protection is switched off, so it is checked once it is on again.
+      if (!result.off) fresh.forEach((key, i) => cache.set(key, JSON.stringify(result.value[i])));
       if (result.high.length) notify(ctx, `Redacted before sending: ${result.high.join(", ")}`, "warning");
     }
     let changed = false;
     const out = messages.map((message, i) => {
       const key = keys[i];
-      if (key === undefined || cache.get(key) === key) return message;
+      const checked = key === undefined ? undefined : cache.get(key);
+      if (checked === undefined || checked === key) return message;
       changed = true;
-      return JSON.parse(cache.get(key)!);
+      return JSON.parse(checked);
     });
     return changed ? { messages: out } : undefined;
   });
