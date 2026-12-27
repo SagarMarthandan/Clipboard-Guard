@@ -5,6 +5,7 @@ mod redact;
 mod rules;
 mod state;
 mod update;
+mod views;
 #[cfg(target_os = "linux")]
 mod tray;
 #[cfg(target_os = "macos")]

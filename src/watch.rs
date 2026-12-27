@@ -138,7 +138,7 @@ fn inspect(pasteboard: &NSPasteboard, change_count: isize) -> Option<Alert> {
         .take(4)
         .map(|f| match f.rule {
             // No preview for passwords: even a few characters give too much away on a shared screen.
-            "private-key" | "url-password" | "assignment" => f.name.to_string(),
+            "private-key" | "url-password" | "assignment" | "secret-value" | "encoded-secret" => f.name.to_string(),
             _ => format!("{}: {}", f.name, mask(&text[f.start..f.end])),
         })
         .collect();

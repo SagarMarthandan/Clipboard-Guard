@@ -25,4 +25,5 @@ jobs:
       - run: cargo build --release --locked
       - run: cargo test --release --locked
       - run: python3 tests/test_scan.py
+      - run: python3 tests/corpus.py
       - run: node tests/test_adapters.mjs

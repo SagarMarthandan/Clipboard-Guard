@@ -1,5 +1,6 @@
 //! Detection rules. The `regex` crate has no backtracking, so a scan is linear in the input.
 use crate::state::Allowlist;
+use crate::views;
 use regex::{Captures, Regex};
 use std::sync::OnceLock;
 
@@ -165,9 +166,35 @@ fn rules() -> &'static [Rule] {
                 r"(?:(?:sk|rk)_(?:live|test)_|whsec_)[A-Za-z0-9]{16,}").token(),
             rule("anthropic-key", "Anthropic key", High, &["sk-ant-"], r"sk-ant-[A-Za-z0-9_-]{20,}").token(),
             rule("openai-key", "OpenAI key", High, &["sk-"],
-                r"sk-(?:(?:proj|svcacct|admin)-[A-Za-z0-9_-]{30,}|[A-Za-z0-9]{32,})").token(),
+                r"sk-(?:(?:proj|svcacct|admin)-[A-Za-z0-9_-]{30,}|or-v1-[a-f0-9]{64}|[A-Za-z0-9]{32,})").token(),
             rule("google-key", "Google key or token", High, &["AIza", "ya29.", "GOCSPX-"],
                 r"AIza[0-9A-Za-z_-]{35}|ya29\.[0-9A-Za-z_-]{30,}|GOCSPX-[A-Za-z0-9_-]{20,}").token(),
+            rule("npm-token", "npm token", High, &["npm_"], r"npm_[A-Za-z0-9]{36}").token(),
+            rule("pypi-token", "PyPI token", High, &["pypi-"], r"pypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}").token(),
+            rule("huggingface-token", "Hugging Face token", High, &["hf_"], r"hf_[A-Za-z0-9]{34,}").token(),
+            rule("sendgrid-key", "SendGrid key", High, &["SG."], r"SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}").token(),
+            rule("shopify-token", "Shopify token", High, &["shp"], r"shp(?:at|ss|ca|pa)_[a-fA-F0-9]{32}").token(),
+            rule("digitalocean-token", "DigitalOcean token", High, &["_v1_"], r"do[opr]_v1_[a-f0-9]{64}").token(),
+            rule("groq-key", "Groq key", High, &["gsk_"], r"gsk_[A-Za-z0-9]{40,}").token(),
+            rule("linear-key", "Linear key", High, &["lin_api_"], r"lin_api_[A-Za-z0-9]{40}").token(),
+            rule("supabase-key", "Supabase secret key", High, &["sb_secret_"], r"sb_secret_[A-Za-z0-9_-]{20,}").token(),
+            rule("databricks-token", "Databricks token", High, &["dapi"], r"dapi[a-f0-9]{32}(?-u:\b)").token(),
+            rule("replicate-token", "Replicate token", High, &["r8_"], r"r8_[A-Za-z0-9]{37}").token(),
+            rule("xai-key", "xAI key", High, &["xai-"], r"xai-[A-Za-z0-9]{70,}").token(),
+            rule("notion-token", "Notion token", High, &["ntn_"], r"ntn_[A-Za-z0-9]{40,}").token(),
+            rule("grafana-token", "Grafana token", High, &["glsa_"], r"glsa_[A-Za-z0-9]{32}_[a-fA-F0-9]{8}").token(),
+            rule("postman-key", "Postman key", High, &["PMAK-"], r"PMAK-[a-f0-9]{24}-[a-f0-9]{34}").token(),
+            rule("twilio-key", "Twilio key", High, &["SK"], r"SK[a-f0-9]{32}(?-u:\b)").token(),
+            rule("telegram-token", "Telegram bot token", High, &[":AA"], r"[0-9]{8,10}:AA[A-Za-z0-9_-]{33}").token(),
+            rule("discord-webhook", "Discord webhook", High, &["/api/webhooks/"],
+                r"discord(?:app)?\.com/api/webhooks/[0-9]{16,20}/[A-Za-z0-9_-]{60,}"),
+            rule("azure-key", "Azure access key", High, &["AccountKey=", "SharedAccessKey="],
+                r"(?:AccountKey|SharedAccessKey)=([A-Za-z0-9+/]{43,86}={1,2})")
+                .group(1),
+            rule("authorization-header", "Authorization header", High, &[],
+                r#"(?i)authorization["']?[ \t]*[:=][ \t]*["']?(?:bearer|basic|token|apikey)[ \t]+([A-Za-z0-9._~+/=-]{16,})"#)
+                .group(1)
+                .accept(|_, m, start, end| is_random(&m[1]).then_some(end - start)),
             rule("url-password", "URL with a password", High, &["://"],
                 r#"[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@'"]*:([^/\s@'"]+)@"#)
                 .group(1)
@@ -208,14 +235,24 @@ fn rules() -> &'static [Rule] {
             rule("iban", "IBAN", High, &[], r"[A-Z]{2}[0-9]{2}(?: ?[A-Z0-9]){11,30}")
                 .accept(|text, _, start, end| iban_length(&text[start..end]).filter(|_| starts_token(text, start)))
                 .retry(),
-            rule("assignment", "password or secret assignment", Medium, &[],
-                r#"(?i)(?:password|passwd|pwd|secret|token|api[_-]?key)["']?[ \t]*(?::=|=>|[:=])[ \t]*(["']?)([^\s"',;]{6,})"#)
+            rule("assignment", "password or secret assignment", Medium, &[], assignment_pattern())
                 .group(2)
                 .accept(|_, m, start, end| {
                     let value = &m[2];
                     // Unquoted words and dotted names are almost always code, not secrets.
                     let code = m[1].is_empty() && value.chars().all(|c| c.is_ascii_alphabetic() || "_.[]?!|&<>-".contains(c));
-                    (!code && !is_placeholder(value)).then_some(end - start)
+                    (value.len() >= 6 && !code && !is_placeholder(value)).then_some(end - start)
+                }),
+            rule("secret-value", "random-looking secret", High, &[], assignment_pattern())
+                .group(2)
+                .accept(|text, m, start, end| {
+                    // Pagination and sync cursors, such as "NextToken", are not secrets.
+                    let before = &text.as_bytes()[..m.get(0).map_or(0, |whole| whole.start())];
+                    let cursor = [&b"next"[..], b"page", b"continuation", b"sync"].iter().any(|word| {
+                        let trimmed = before.strip_suffix(b"_").or_else(|| before.strip_suffix(b"-")).unwrap_or(before);
+                        trimmed.len() >= word.len() && trimmed[trimmed.len() - word.len()..].eq_ignore_ascii_case(word)
+                    });
+                    (!cursor && is_random(&m[2])).then_some(end - start)
                 }),
             rule("aws-secret-key", "AWS secret key", High, &[],
                 r"(?i:aws_?secret_?(?:access_?)?key|secretaccesskey)[^A-Za-z0-9/+]{1,10}([A-Za-z0-9/+]{40})")
@@ -247,6 +284,52 @@ fn rules() -> &'static [Rule] {
                 .retry(),
         ]
     })
+}
+
+/// `name = value` for names that usually hold a secret. Group 2 is the value.
+fn assignment_pattern() -> &'static str {
+    concat!(
+        r#"(?i)(?:password|passwd|pwd|secret(?:[_-]?(?:access[_-]?)?key)?|token|api[_-]?key|"#,
+        r#"access[_-]?key|private[_-]?key|auth[_-]?key|credential)["']?[ \t]*(?::=|=>|[:=])[ \t]*(["']?)([^\s"',;]{6,})"#
+    )
+}
+
+/// Bits per character (Shannon).
+fn entropy(value: &str) -> f64 {
+    let mut counts = [0u32; 256];
+    value.bytes().for_each(|b| counts[b as usize] += 1);
+    let length = value.len() as f64;
+    counts.iter().filter(|c| **c > 0).map(|c| f64::from(*c) / length).map(|p| -p * p.log2()).sum()
+}
+
+fn is_uuid(value: &str) -> bool {
+    value.len() == 36
+        && value.bytes().enumerate().all(|(i, b)| if [8, 13, 18, 23].contains(&i) { b == b'-' } else { b.is_ascii_hexdigit() })
+}
+
+/// True if most of the value reads as words, as in `getUserToken2` or `my_service_key_v2`.
+fn mostly_words(value: &str) -> bool {
+    let in_words: usize = value
+        .split(|c: char| !c.is_ascii_lowercase())
+        .filter(|run| run.len() >= 3 && run.bytes().any(|b| b"aeiouy".contains(&b)))
+        .map(str::len)
+        .sum();
+    in_words * 2 >= value.len()
+}
+
+/// Looks like a generated key, not like a name, path, identifier or placeholder.
+fn is_random(value: &str) -> bool {
+    if value.len() < 16 || !value.is_ascii() || is_placeholder(value) || is_uuid(value) || value.contains("://")
+        || ["/", "./", "../", "~/"].iter().any(|path| value.starts_with(path))
+        || !value.bytes().any(|b| b.is_ascii_digit()) || !value.bytes().any(|b| b.is_ascii_alphabetic())
+    {
+        return false;
+    }
+    if value.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return value.len() >= 32 && entropy(value) >= 3.0;
+    }
+    let digit_runs = value.split(|c: char| !c.is_ascii_digit()).filter(|run| !run.is_empty()).count();
+    entropy(value) >= 3.5 && (digit_runs >= 3 || !mostly_words(value))
 }
 
 fn is_placeholder(value: &str) -> bool {
@@ -387,6 +470,29 @@ fn is_german_tax_id(value: &str) -> bool {
 
 /// Findings in order of position, never overlapping.
 pub fn scan(text: &str, allow: &Allowlist) -> Vec<Finding> {
+    let mut all = matches(text, allow);
+    if let Some(view) = views::cleaned(text) {
+        all.extend(matches(&view.text, allow).into_iter().map(|f| {
+            let (start, end) = view.original(f.start, f.end);
+            Finding { start, end, ..f }
+        }));
+    }
+    all.extend(encoded(text, allow));
+    merge(all)
+}
+
+/// Base64 runs that decode to something high-level. The whole run is the finding.
+fn encoded(text: &str, allow: &Allowlist) -> Vec<Finding> {
+    static RUN: OnceLock<Regex> = OnceLock::new();
+    let run = RUN.get_or_init(|| Regex::new(r"[A-Za-z0-9+/_-]{24,}={0,2}").expect("built-in pattern"));
+    run.find_iter(text)
+        .filter(|m| m.len() <= 65_536)
+        .filter(|m| views::decoded(m.as_str()).is_some_and(|d| matches(&d, allow).iter().any(|f| f.level == Level::High)))
+        .map(|m| Finding { rule: "encoded-secret", name: "Base64-encoded secret", level: Level::High, start: m.start(), end: m.end() })
+        .collect()
+}
+
+fn matches(text: &str, allow: &Allowlist) -> Vec<Finding> {
     let mut all = Vec::new();
     for rule in rules() {
         if !rule.anchors.is_empty() && !rule.anchors.iter().any(|a| text.contains(a)) {
@@ -419,6 +525,10 @@ pub fn scan(text: &str, allow: &Allowlist) -> Vec<Finding> {
         }
     }
 
+    all
+}
+
+fn merge(mut all: Vec<Finding>) -> Vec<Finding> {
     // Overlapping findings are merged so that redaction never leaves a tail behind.
     all.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)));
     let mut merged: Vec<Finding> = Vec::new();
@@ -426,7 +536,9 @@ pub fn scan(text: &str, allow: &Allowlist) -> Vec<Finding> {
         match merged.last_mut() {
             Some(last) if finding.start < last.end => {
                 let end = last.end.max(finding.end);
-                if last.level == Level::Medium && finding.level == Level::High {
+                // The higher level wins, and a rule that names the key beats a generic one.
+                let generic = |f: &Finding| ["assignment", "secret-value", "authorization-header"].contains(&f.rule);
+                if finding.level == Level::High && (last.level == Level::Medium || generic(last) && !generic(&finding)) {
                     *last = Finding { start: last.start, ..finding };
                 }
                 last.end = end;
