@@ -19,14 +19,14 @@ def _scan(value):
 
 
 def _parse(text):
-    """The object or list in a JSON string, or None."""
+    """The object, list or string that a JSON text holds, or None."""
     if not isinstance(text, str):
         return None
     try:
         data = json.loads(text)
     except (ValueError, RecursionError):
         return None
-    return data if isinstance(data, (dict, list)) else None
+    return data if isinstance(data, (dict, list, str)) else None
 
 
 def _redact_result(result=None, **_):

@@ -214,9 +214,15 @@ class Bypasses(unittest.TestCase):
                 self.assertTrue(scan(text))
 
     def test_url_passwords_starting_with_symbols(self):
-        for password in ("%40dm1nPass", "$ecretPa55", "{x9!kQz2", "<notclosed9", "*star99x"):
+        for password in ("%40dm1nPass", "$ecretPa55", "{x9!kQz2", "<notclosed9", "*star99x", "%(Kd93xks", "$84629175"):
             with self.subTest(password=password[:2]):
                 self.assertTrue(scan(j("postgres://u:", password, "@host/db")))
+
+    def test_secret_in_a_data_url_header(self):
+        for header in ("image/" + self.key, "image/png;name=" + self.github):
+            value = "data:" + header + ";base64," + "A" * 300
+            out = hook("PostToolUse", tool_response={"stdout": value})
+            self.assertNotIn(header.split("/")[-1][-20:], json.dumps(out))
 
     def test_secret_named_by_its_json_key(self):
         secret = j(A, "abcdEFGH")
@@ -279,6 +285,8 @@ class HermesPlugin(unittest.TestCase):
         redacted = on["transform_tool_result"](result=aws)
         self.assertNotIn(key, redacted)
         self.assertNotIn(A, redacted)
+        escaped = '"\\u0041' + key[1:] + '"'
+        self.assertNotIn(key[1:], on["transform_tool_result"](result=escaped))
         repeated = '{"a": "%s", "a": "x"}' % key
         self.assertNotIn(key, on["transform_tool_result"](result=repeated))
         self.assertNotIn(key, on["transform_tool_result"](result="[" * 100_000 + key))

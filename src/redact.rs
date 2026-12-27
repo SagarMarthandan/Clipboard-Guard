@@ -45,10 +45,11 @@ pub fn text(input: &str, allow: &Allowlist, found: &mut Found) -> String {
 /// chance match. Anything with line breaks is scanned, so lists of values are not skipped.
 fn is_binary(s: &str) -> bool {
     let body = match s.strip_prefix("data:").and_then(|url| url.split_once(";base64,")) {
-        // Only a short, known kind of media, so the header cannot hide a value.
+        // A short media type with nothing detected in it, so the header cannot hide a value.
         Some((kind, body))
             if kind.len() < 64
-                && ["image/", "audio/", "video/", "font/", "application/"].iter().any(|k| kind.starts_with(k)) =>
+                && ["image/", "audio/", "video/", "font/", "application/"].iter().any(|k| kind.starts_with(k))
+                && scan(kind, &Allowlist::default()).is_empty() =>
         {
             body
         }
