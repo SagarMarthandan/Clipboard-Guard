@@ -6,7 +6,7 @@ All notable changes to Clipboard Guard, newest first. Versions follow [semantic 
 
 ### Added
 
-- **Protect AI Tools** in the macOS and Linux menus switches blocking and redaction in your AI tools off and on. It is back on whenever the icon starts.
+- **Protect AI Tools** in the macOS and Linux menus switches blocking and redaction in your AI tools off and on. It only counts while the icon is running, and is back on whenever the icon starts.
 
 ## [2.0.0] - 2026-12-27
 

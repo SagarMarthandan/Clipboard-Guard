@@ -7,7 +7,7 @@ use crate::rules::{scan, Level};
 use crate::app;
 use crate::state::{
     count_alert, now, pause, paused_until, protection_on, set_protection, set_setup_asked, set_update_checks, setup_asked, single_instance,
-    update_checks_enabled, Allowlist,
+    update_checks_enabled, Allowlist, WATCHER_LOCK,
 };
 use crate::update;
 use objc2::rc::Retained;
@@ -679,7 +679,7 @@ impl Watcher {
 
 pub fn run() {
     // Kept open for the life of the program; an exec for a restart releases it.
-    let _instance = match single_instance("watcher.lock") {
+    let _instance = match single_instance(WATCHER_LOCK) {
         Ok(Some(lock)) => Some(lock),
         Ok(None) => {
             println!("the menu bar icon is already running");

@@ -1,6 +1,6 @@
 //! Linux tray icon (StatusNotifierItem): what is set up, updates and Quit. There is no clipboard
 //! warning on Linux, so there is nothing to pause or count.
-use crate::state::{holder, protection_on, set_protection, set_update_checks, single_instance, update_checks_enabled};
+use crate::state::{holder, protection_on, set_protection, set_update_checks, single_instance, update_checks_enabled, TRAY_LOCK};
 use crate::{install, update};
 use ksni::blocking::TrayMethods;
 use ksni::menu::{CheckmarkItem, MenuItem, StandardItem};
@@ -12,13 +12,12 @@ use std::time::{Duration, Instant};
 /// 48x48, one byte of opacity per pixel.
 const ALPHA: &[u8] = include_bytes!("../assets/menubar.alpha");
 const DAY: Duration = Duration::from_secs(86_400);
-const LOCK: &str = "tray.lock";
 
 enum Command {
     Check,
     Install,
     ToggleDaily,
-    ToggleProtection,
+    Protect(bool),
     SetUp,
     Quit,
 }
@@ -94,7 +93,7 @@ impl ksni::Tray for Tray {
                 label: "Protect AI Tools".into(),
                 checked: self.protect,
                 activate: Box::new(|tray: &mut Self, _| {
-                    let _ = tray.commands.send(Command::ToggleProtection);
+                    let _ = tray.commands.send(Command::Protect(!tray.protect));
                 }),
                 ..Default::default()
             }
@@ -147,11 +146,11 @@ fn is_tray(pid: libc::pid_t) -> bool {
 
 /// Stops a running tray, if there is one.
 pub fn stop() {
-    let Some(pid) = holder(LOCK).filter(|pid| is_tray(*pid)) else { return };
+    let Some(pid) = holder(TRAY_LOCK).filter(|pid| is_tray(*pid)) else { return };
     // SAFETY: a plain signal to our own tray.
     unsafe { libc::kill(pid, libc::SIGTERM) };
     for _ in 0..50 {
-        if holder(LOCK).is_none() {
+        if holder(TRAY_LOCK).is_none() {
             return;
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -160,7 +159,7 @@ pub fn stop() {
 
 pub fn run() -> Result<(), String> {
     let failed = |e: io::Error| format!("could not start the tray icon: {e}");
-    let Some(_held) = single_instance(LOCK).map_err(failed)? else {
+    let Some(_held) = single_instance(TRAY_LOCK).map_err(failed)? else {
         println!("the tray icon is already running");
         return Ok(());
     };
@@ -184,8 +183,8 @@ pub fn run() -> Result<(), String> {
                 let _ = set_protection(true);
                 return Ok(());
             }
-            Ok(Command::ToggleProtection) => {
-                if let Err(error) = set_protection(!protection_on()) {
+            Ok(Command::Protect(on)) => {
+                if let Err(error) = set_protection(on) {
                     handle.update(|t| t.note = Some(format!("Could not save: {error}")));
                 }
             }

@@ -11,7 +11,7 @@ MARKER = "[REDACTED by clipboard-guard: "
 
 def _scan(value):
     try:
-        out = subprocess.run([BINARY, "redact"], input=json.dumps(value).encode(), capture_output=True,
+        out = subprocess.run([BINARY, "redact", "--switch"], input=json.dumps(value).encode(), capture_output=True,
                              timeout=10, check=True)
         return json.loads(out.stdout)
     except Exception:
