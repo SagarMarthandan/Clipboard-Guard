@@ -266,11 +266,102 @@ fn deepseek(install: bool) -> io::Result<String> {
     ))
 }
 
+/// Where the watcher (macOS) or the tray icon (Linux) is set to start at login.
+fn login_item() -> PathBuf {
+    if cfg!(target_os = "linux") {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .unwrap_or_else(|| home().join(".config"))
+            .join("autostart/clipboard-guard.desktop")
+    } else {
+        home().join(format!("Library/LaunchAgents/{LABEL}.plist"))
+    }
+}
+
+/// Custom config folders, which something started at login may not inherit from your shell.
+fn config_variables() -> impl Iterator<Item = (&'static str, String)> {
+    ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "HERMES_HOME", "CLIPBOARD_GUARD_HOME"]
+        .into_iter()
+        .filter_map(|name| Some((name, std::env::var(name).ok()?)))
+}
+
+/// One argument of a desktop entry's Exec line.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn exec_quote(value: &str) -> String {
+    let mut quoted = String::from("\"");
+    for c in value.chars() {
+        match c {
+            // The file's own escaping halves backslashes before Exec is read.
+            '\\' => quoted.push_str("\\\\\\\\"),
+            '"' | '`' | '$' => {
+                quoted.push_str("\\\\");
+                quoted.push(c);
+            }
+            '%' => quoted.push_str("%%"),
+            _ => quoted.push(c),
+        }
+    }
+    quoted.push('"');
+    quoted
+}
+
+fn graphical_session() -> bool {
+    ["DISPLAY", "WAYLAND_DISPLAY"].iter().any(|name| std::env::var_os(name).is_some_and(|v| !v.is_empty()))
+}
+
+#[cfg(target_os = "linux")]
+fn watcher(install: bool) -> io::Result<String> {
+    use std::os::unix::process::CommandExt;
+    let path = login_item();
+    // Without a display (ssh) a new tray could not start, so leave the running one alone. It
+    // notices the new program within a day.
+    if !install || graphical_session() {
+        crate::tray::stop();
+    }
+    if !install {
+        file(&path, None)?;
+        return Ok(path.display().to_string());
+    }
+    let program = binary()?;
+    let variables: Vec<String> = config_variables().map(|(name, value)| exec_quote(&format!("{name}={value}"))).collect();
+    let env = if variables.is_empty() { String::new() } else { format!("env {} ", variables.join(" ")) };
+    file(&path, Some(format!(
+        "[Desktop Entry]\nType=Application\nName=Clipboard Guard\nComment=Tray icon\n\
+         Exec={env}{} watch\nTerminal=false\n", exec_quote(&program)
+    )))?;
+    if !graphical_session() {
+        return Ok(format!("{}\n  The tray icon starts at your next desktop login.", path.display()));
+    }
+    // Its own process group, so closing this terminal does not stop it.
+    let mut child = std::process::Command::new(&program)
+        .arg("watch")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .process_group(0)
+        .spawn()?;
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    if child.try_wait()?.is_some() {
+        return Err(io::Error::other("the tray icon stopped at once; run `clipboard-guard watch` to see why"));
+    }
+    Ok(format!("{}\n  Tray icon started. GNOME needs the AppIndicator extension to show it.", path.display()))
+}
+
+/// Stops the running watcher. It starts again at the next login, or with `install watcher`.
+#[cfg(target_os = "macos")]
+pub fn stop_watcher() {
+    // SAFETY: getuid cannot fail.
+    let service = format!("gui/{}/{LABEL}", unsafe { libc::getuid() });
+    let _ = std::process::Command::new("/bin/launchctl").args(["bootout", &service]).output();
+}
+
+#[cfg(not(target_os = "linux"))]
 fn watcher(install: bool) -> io::Result<String> {
     if !cfg!(target_os = "macos") {
-        return Err(io::Error::other("the clipboard warning is only available on macOS for now"));
+        return Err(io::Error::other("there is no icon or clipboard warning for this system"));
     }
-    let path = home().join(format!("Library/LaunchAgents/{LABEL}.plist"));
+    let path = login_item();
     // SAFETY: getuid cannot fail.
     let domain = format!("gui/{}", unsafe { libc::getuid() });
     let launchctl = |args: &[&str]| {
@@ -284,9 +375,8 @@ fn watcher(install: bool) -> io::Result<String> {
     let xml = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
     let log = xml(&home().join("Library/Logs/clipboard-guard.log").to_string_lossy());
     // launchd does not inherit your shell, so keep custom config folders for updates.
-    let variables: String = ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "HERMES_HOME"]
-        .iter()
-        .filter_map(|name| Some(format!("<key>{name}</key><string>{}</string>", xml(&std::env::var(name).ok()?))))
+    let variables: String = config_variables()
+        .map(|(name, value)| format!("<key>{name}</key><string>{}</string>", xml(&value)))
         .collect();
     let plist = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -360,7 +450,7 @@ fn configured(name: &str) -> bool {
         "pi" | "omp" => config_dir(name).join("extensions/clipboard-guard.ts").exists(),
         "hermes" => config_dir(name).join("plugins/clipboard-guard/__init__.py").exists(),
         "deepseek" => directory().join("deepseek-hooks.json").exists(),
-        _ => home().join(format!("Library/LaunchAgents/{LABEL}.plist")).exists(),
+        _ => login_item().exists(),
     }
 }
 
@@ -371,7 +461,9 @@ pub fn run(names: &[&str], install: bool) {
             .into_iter()
             .filter(|n| if install { config_dir(n).is_dir() } else { configured(n) })
             .collect();
-        if if install { cfg!(target_os = "macos") } else { configured("watcher") } {
+        // A Linux server has nowhere to put an icon.
+        let desktop = cfg!(target_os = "macos") || (cfg!(target_os = "linux") && graphical_session());
+        if if install { desktop } else { configured("watcher") } {
             names.push("watcher");
         }
     }
@@ -428,6 +520,12 @@ mod tests {
         assert_eq!(root["hooks"]["PreToolUse"].as_array().unwrap().len(), 2);
         edit_hooks(&mut root, CLAUDE_EVENTS, None).unwrap();
         assert_eq!(root, original);
+    }
+
+    #[test]
+    fn exec_arguments_are_quoted() {
+        assert_eq!(exec_quote("/a b/c"), r#""/a b/c""#);
+        assert_eq!(exec_quote(r#"/$x/"y"/100%"#), r#""/\\$x/\\"y\\"/100%%""#);
     }
 
     #[test]

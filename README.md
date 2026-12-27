@@ -54,9 +54,25 @@ In Claude Code, Codex and the others, a secret you type can still be saved in lo
 | High | Private keys, JWTs, AWS / GitHub / GitLab / Slack / Stripe / OpenAI / Anthropic / Google / Apple tokens and keys, URLs with passwords, card numbers, IBANs; password-manager items (clipboard only) | Blocked or redacted; clipboard warns on copy and on switching apps |
 | Medium | `password=` assignments, password hashes, emails, phone numbers, German tax IDs | Never blocked or redacted. You are warned about your own prompts and the clipboard, not about tool output |
 
+## Menu bar and tray icon
+
+`clipboard-guard install watcher` adds the icon and starts it at login.
+
+| Menu | macOS (menu bar) | Linux (tray) |
+|---|---|---|
+| Pause or resume clipboard warnings (10 minutes, 1 hour, 8 hours, until resumed) | Yes | No clipboard warning on Linux |
+| Alert counts | Yes | No clipboard warning on Linux |
+| Which harnesses are set up | | Yes |
+| Check for updates, and switch the daily check on or off | Yes | Yes |
+| Quit | Yes | Yes |
+
+The icon is dimmed while warnings are paused. Pausing never switches off blocking or redaction in your harnesses. After **Quit**, the icon comes back at your next login, or right away with `clipboard-guard install watcher`.
+
+On Linux the icon needs a desktop with StatusNotifierItem support, such as KDE Plasma. GNOME needs the [AppIndicator extension](https://extensions.gnome.org/extension/615/appindicator-support/). It has been tested against a stand-in tray host on a real D-Bus session, **not yet on a real desktop**. If you already had Clipboard Guard, run `clipboard-guard install watcher` once to add it.
+
 ## Clipboard warning (macOS)
 
-`clipboard-guard install watcher` starts it at login. A panel appears in the middle of the screen when you copy something high-level, and again when you switch to a terminal, VS Code, Cursor, Zed, Claude or Codex. The list is in `src/watch.rs`.
+It comes with the menu bar icon. A panel appears in the middle of the screen when you copy something high-level, and again when you switch to a terminal, VS Code, Cursor, Zed, Claude or Codex. The list is in `src/watch.rs`.
 
 Press **Escape** to close it. The panel never takes keyboard focus, so your typing and pasting go where they did before. While it is open, Escape closes the panel instead of reaching your app.
 
@@ -64,7 +80,7 @@ Linux has no clipboard warning yet.
 
 ## Updates
 
-On macOS the watcher asks GitHub for the latest version number shortly after it starts and then once a day. If there is a newer one, a panel offers **Update now** or **Later**. Nothing is installed until you choose.
+On macOS the watcher, and on Linux the tray icon, asks GitHub for the latest version number shortly after it starts and then once a day. If there is a newer one, macOS shows a panel with **Update now** or **Later**, and on Linux the tray menu offers **Update to …**. Nothing is installed until you choose. **Check for Updates** in the menu looks right away.
 
 ```sh
 clipboard-guard update          # install the latest release
@@ -72,7 +88,7 @@ clipboard-guard update --check  # only look
 clipboard-guard update off      # stop the daily check (`on` resumes)
 ```
 
-An update downloads the release over HTTPS, verifies its checksum, replaces the program in one step and rewrites the hooks and adapters you already have set up. Restart open harness sessions afterwards. If an update changes the Codex hooks, you are told to trust them again with `/hooks`. Linux has no watcher, so run the command yourself. Homebrew and npm installs are left to those tools, and you are told which command to run. `v0.1.2` is the first version that can update itself.
+An update downloads the release over HTTPS, verifies its checksum, replaces the program in one step and rewrites the hooks and adapters you already have set up. Restart open harness sessions afterwards. If an update changes the Codex hooks, you are told to trust them again with `/hooks`. Homebrew and npm installs are left to those tools, and you are told which command to run. `v0.1.2` is the first version that can update itself.
 
 ## Resource use
 
@@ -80,11 +96,11 @@ Measured on macOS 27, Apple silicon.
 
 | | |
 |---|---|
-| Clipboard watcher memory | About 9 MB after starting and 17 MB after showing warnings (20 MB peak), as shown in Activity Monitor |
+| Clipboard watcher memory | About 11 MB after starting and about 20 MB after using the menu or showing warnings, as shown in Activity Monitor |
 | Clipboard watcher CPU | 0% when idle; about 1 second of CPU time per hour |
 | One harness check | About 11 MB for about 10 ms, then the process exits |
 | Scanning 1 MB of text | About 15 ms |
-| Program on disk | About 1.9 MB |
+| Program on disk | About 1.9 MB (about 4 MB on Linux, which includes the tray) |
 
 The watcher checks every 0.4 seconds whether the clipboard changed, and reads it only when it did. `ps` shows a larger number (about 70 MB) because it counts system libraries shared with other apps.
 
@@ -94,12 +110,12 @@ A tool that reads your clipboard in the background should be easy to check.
 
 | Claim | How to check it |
 |---|---|
-| Scanning and harness hooks use no network. The program contains no networking code; the update check runs `/usr/bin/curl`, only against this repository's releases | `src/update.rs`. Turn it off with `clipboard-guard update off` |
+| Scanning and harness hooks use no network. The program contains no internet code (the Linux tray talks to your desktop over the local D-Bus); the update check runs `/usr/bin/curl`, only against this repository's releases | `src/update.rs`. Turn it off with `clipboard-guard update off` |
 | The update check sends nothing about you or your clipboard | It requests one GitHub address. GitHub sees your IP address, as for any download |
 | Starts only `launchctl`, `curl`, `tar` and itself | Search `src/` for `Command::new` |
 | Runs as your user. No administrator rights, no Accessibility permission | `src/install.rs` |
-| Clipboard text is never saved or logged. Stored: alert counts, the pause time, an empty marker file, the update on/off switch, and salted hashes of values you allow | Look in `~/.config/clipboard-guard` and `~/Library/Logs/clipboard-guard.log` |
-| Small dependency set, locked to exact versions | `Cargo.toml`, `Cargo.lock` |
+| Clipboard text is never saved or logged. Stored: alert counts, the pause time, an empty marker file, the update on/off switch, the tray's process number (Linux), and salted hashes of values you allow | Look in `~/.config/clipboard-guard` and `~/Library/Logs/clipboard-guard.log` |
+| Small dependency set, locked to exact versions (the Linux tray adds a D-Bus library and its dependencies) | `Cargo.toml`, `Cargo.lock` |
 
 The panel shows the first four and last two characters of most findings, so you can tell which one it is. Passwords and private keys show nothing.
 
@@ -130,9 +146,10 @@ Found a problem? Please open an issue, without real secrets in it.
 |---|---|
 | `clipboard-guard pause 10m` | Silence the clipboard warning (`0` resumes). Harness blocking stays on |
 | `clipboard-guard allow` | Stop flagging your own email or phone number (stored as a salted hash) |
+| `clipboard-guard watch` | Run the menu bar or tray icon in this terminal |
 | `clipboard-guard counts` | Clipboard alerts shown, by rule |
 | `clipboard-guard scan < file` | Show what the rules find, without the values |
-| `clipboard-guard uninstall` | Remove the harness settings and the watcher (for DeepSeek, also remove the snippet you added by hand) |
+| `clipboard-guard uninstall` | Remove the harness settings and the icon (for DeepSeek, also remove the snippet you added by hand) |
 
 ## Limits
 

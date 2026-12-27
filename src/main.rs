@@ -5,8 +5,12 @@ mod redact;
 mod rules;
 mod state;
 mod update;
+#[cfg(target_os = "linux")]
+mod tray;
 #[cfg(target_os = "macos")]
 mod hotkey;
+#[cfg(target_os = "macos")]
+mod menubar;
 #[cfg(target_os = "macos")]
 mod watch;
 
@@ -27,7 +31,7 @@ const USAGE: &str = "usage: clipboard-guard <command>
   scan                  list findings in stdin, without the values
   redact                redact JSON from stdin (used by the adapters)
   hook claude|codex|deepseek   command hook (used by the harnesses)
-  watch                 watch the clipboard (macOS)";
+  watch                 menu bar icon and clipboard warning (macOS), tray icon (Linux)";
 
 fn fail(message: &str) -> ! {
     eprintln!("{message}");
@@ -187,8 +191,10 @@ fn main() {
         }
         #[cfg(target_os = "macos")]
         Some("watch") => watch::run(),
-        #[cfg(not(target_os = "macos"))]
-        Some("watch") => fail("the clipboard warning is only available on macOS for now"),
+        #[cfg(target_os = "linux")]
+        Some("watch") => tray::run().unwrap_or_else(|e| fail(&e)),
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        Some("watch") => fail("there is no icon or clipboard warning for this system"),
         Some("--version" | "-V") => println!("clipboard-guard {}", env!("CARGO_PKG_VERSION")),
         Some("help" | "--help" | "-h") => println!("{USAGE}"),
         _ => fail(USAGE),
