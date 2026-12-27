@@ -128,7 +128,14 @@ fn rules() -> &'static [Rule] {
                         Some(' ' | '-') => before.next().is_some_and(|c| c.is_ascii_digit()),
                         _ => false,
                     };
-                    (!glued && !number_continues(text, end) && is_card_number(&text[start..end])).then_some(end - start)
+                    if glued {
+                        return None;
+                    }
+                    // The match may have run on into the next number, so also try ending before each space.
+                    std::iter::once(end)
+                        .chain(text[start..end].rmatch_indices(' ').map(|(i, _)| start + i))
+                        .find(|&end| !number_continues(text, end) && is_card_number(&text[start..end]))
+                        .map(|end| end - start)
                 })
                 .retry(),
             rule("iban", "IBAN", High, &[], r"(?-u:\b)[A-Z]{2}[0-9]{2}(?: ?[A-Z0-9]){11,30}")
