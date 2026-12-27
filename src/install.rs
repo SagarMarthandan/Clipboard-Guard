@@ -334,7 +334,10 @@ fn apply(name: &str, install: bool) -> io::Result<String> {
 /// True if one of our hook commands is in this settings file. A mention elsewhere, such as in
 /// a permission rule, does not count: an update must not add hooks that were never set up.
 fn has_our_hooks(path: PathBuf) -> bool {
-    let Ok(root) = read_json(&path) else { return false };
+    let Ok(root) = read_json(&path) else {
+        // Unreadable JSON: go by the text, so that uninstall and update report the problem.
+        return std::fs::read_to_string(&path).is_ok_and(|text| is_ours(&text));
+    };
     root["hooks"]
         .as_object()
         .into_iter()

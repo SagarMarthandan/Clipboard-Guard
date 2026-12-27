@@ -115,7 +115,7 @@ fn run_update(option: Option<&str>) {
     match update::refresh(&exe, true) {
         Ok(true) => println!("{}", update::CODEX_NOTE),
         Ok(false) => {}
-        Err(e) => fail(&format!("setup failed: {e}\nRun `clipboard-guard install`.")),
+        Err(e) => fail(&format!("setup failed: {e}\nThen run `clipboard-guard install <name>` for what failed.")),
     }
 }
 

@@ -126,7 +126,8 @@ pub fn download(version: &str) -> Result<PathBuf, String> {
 pub fn replaced_on_disk() -> bool {
     let Ok(exe) = std::env::current_exe() else { return false };
     let version = exe.to_str().map(|path| run(&[path], &["--version"]));
-    !exe.exists() || matches!(version, Some(Ok(v)) if v.trim() != format!("clipboard-guard {CURRENT}"))
+    // A missing file is not a reason to quit: there would be nothing to start again.
+    matches!(version, Some(Ok(v)) if v.trim() != format!("clipboard-guard {CURRENT}"))
 }
 
 /// What the user still has to do after an update.
@@ -144,8 +145,14 @@ pub fn refresh(exe: &Path, include_watcher: bool) -> Result<bool, String> {
     let mut args = vec!["install"];
     args.extend(names);
     let codex = install::codex_hooks();
-    run(&[exe.to_str().ok_or("unreadable install path")?], &args)?;
-    Ok(codex != install::codex_hooks())
+    let result = run(&[exe.to_str().ok_or("unreadable install path")?], &args);
+    // Compared even after a failure: the other harnesses were still set up.
+    let changed = codex != install::codex_hooks();
+    match result {
+        Ok(_) => Ok(changed),
+        Err(error) if changed => Err(format!("{error}\n{CODEX_NOTE}")),
+        Err(error) => Err(error),
+    }
 }
 
 #[cfg(test)]

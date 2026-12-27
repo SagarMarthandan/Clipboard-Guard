@@ -61,6 +61,15 @@ enum Update {
     Stale,
 }
 
+#[derive(Clone, Copy, Default)]
+enum Restart {
+    #[default]
+    No,
+    At(f64),
+    /// The message asks the user to do something, so it stays until they close it.
+    AfterNotice,
+}
+
 #[derive(Default)]
 pub struct State {
     last_change: Option<isize>,
@@ -75,10 +84,10 @@ pub struct State {
     /// A newer version waiting for an answer.
     offer: Option<String>,
     installing: bool,
-    /// Heading and text waiting until no warning is open.
+    /// Heading and text of the update result, kept until it is closed so a warning cannot lose it.
     notice: Option<(&'static str, String)>,
-    restart_after_notice: bool,
-    restart_at: Option<f64>,
+    notice_shown: bool,
+    restart: Restart,
     escape_works: bool,
 }
 
@@ -264,6 +273,7 @@ impl Watcher {
             match state.showing {
                 Showing::Warning if state.panel_from_switch => state.silenced = true,
                 Showing::Offer => state.offer = None,
+                Showing::Notice if state.notice_shown => state.notice = None,
                 _ => {}
             }
         }
@@ -301,21 +311,28 @@ impl Watcher {
             match message {
                 Update::Available(version) => state.offer = version,
                 Update::CheckFailed => state.next_check = now() + 3600.0,
-                Update::Stale => state.restart_at = Some(now()),
+                Update::Stale if matches!(state.restart, Restart::No) => state.restart = Restart::At(now()),
+                Update::Stale => {}
                 Update::Installed(result) => {
                     state.installing = false;
-                    state.restart_after_notice = result.is_ok();
-                    state.notice = Some(match result {
-                        Ok(Ok(codex_changed)) => {
-                            let mut text = "Restart open pi, omp and Claude Code sessions.".to_string();
-                            if codex_changed {
-                                text = format!("{text}\n{}", update::CODEX_NOTE);
-                            }
-                            ("Updated", text)
+                    let (heading, text, restart) = match result {
+                        Ok(Ok(false)) => {
+                            let text = "Restart open pi, omp and Claude Code sessions.".to_string();
+                            ("Updated", text, Restart::At(now() + 8.0))
                         }
-                        Ok(Err(error)) => ("Updated, but setup failed", format!("{error}\nRun `clipboard-guard install`.")),
-                        Err(error) => ("Update failed", error),
-                    });
+                        Ok(Ok(true)) => {
+                            let text = format!("Restart open pi, omp and Claude Code sessions.\n{}", update::CODEX_NOTE);
+                            ("Updated", text, Restart::AfterNotice)
+                        }
+                        Ok(Err(error)) => {
+                            let text = format!("{error}\nThen run `clipboard-guard install <name>` for what failed.");
+                            ("Updated, but setup failed", text, Restart::AfterNotice)
+                        }
+                        Err(error) => ("Update failed", error, Restart::No),
+                    };
+                    state.notice = Some((heading, text));
+                    state.notice_shown = false;
+                    state.restart = restart;
                 }
             }
         }
@@ -323,18 +340,24 @@ impl Watcher {
         if self.ivars().borrow().showing == Showing::Warning {
             return;
         }
-        let notice = self.ivars().borrow_mut().notice.take();
+        let notice = {
+            let state = self.ivars().borrow();
+            let visible = state.showing == Showing::Notice && state.notice_shown;
+            state.notice.clone().filter(|_| !visible)
+        };
         if let Some((heading, text)) = notice {
             self.notice(heading, &text, true);
-            let mut state = self.ivars().borrow_mut();
-            if std::mem::take(&mut state.restart_after_notice) {
-                state.restart_at = Some(now() + 8.0);
-            }
+            self.ivars().borrow_mut().notice_shown = true;
         }
         let (offer, restart) = {
             let state = self.ivars().borrow();
             let free = state.showing == Showing::Nothing && state.offer.is_some() && now() >= paused_until();
-            (state.offer.clone().filter(|_| free), state.restart_at.is_some_and(|at| now() >= at))
+            let restart = match state.restart {
+                Restart::No => false,
+                Restart::At(at) => now() >= at,
+                Restart::AfterNotice => state.notice.is_none(),
+            };
+            (state.offer.clone().filter(|_| free), restart)
         };
         if let Some(version) = offer {
             self.present(

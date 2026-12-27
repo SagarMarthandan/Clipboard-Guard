@@ -72,7 +72,7 @@ clipboard-guard update --check  # only look
 clipboard-guard update off      # stop the daily check (`on` resumes)
 ```
 
-An update downloads the release over HTTPS, verifies its checksum, replaces the program in one step and rewrites the hooks and adapters you already have set up. Restart open harness sessions afterwards. Linux has no watcher, so run the command yourself. Homebrew and npm installs are left to those tools, and you are told which command to run. `v0.1.2` is the first version that can update itself.
+An update downloads the release over HTTPS, verifies its checksum, replaces the program in one step and rewrites the hooks and adapters you already have set up. Restart open harness sessions afterwards. If an update changes the Codex hooks, you are told to trust them again with `/hooks`. Linux has no watcher, so run the command yourself. Homebrew and npm installs are left to those tools, and you are told which command to run. `v0.1.2` is the first version that can update itself.
 
 ## Resource use
 
