@@ -283,7 +283,8 @@ define_class!(
             let sender = self.ivars().borrow().updates.as_ref().map(|(sender, _)| sender.clone());
             let (Some(sender), Ok(exe)) = (sender, std::env::current_exe()) else { return };
             std::thread::spawn(move || {
-                let _ = sender.send(Update::SetUp(install::set_up_missing(&exe)));
+                let names = [install::missing(), install::elsewhere()].concat();
+                let _ = sender.send(Update::SetUp(install::set_up(&exe, names)));
             });
         }
 
@@ -405,8 +406,8 @@ impl Watcher {
     fn set_up_question(&self) {
         // Asking again replaces whatever an earlier answer left behind.
         self.ivars().borrow_mut().notice = None;
-        let found = install::missing();
-        if found.is_empty() {
+        let (found, old) = (install::missing(), install::elsewhere());
+        if found.is_empty() && old.is_empty() {
             let guarded = install::configured_names(false);
             let body = if guarded.is_empty() {
                 "No supported AI tool was found on this Mac.".to_string()
@@ -419,7 +420,11 @@ impl Watcher {
         self.present(
             Showing::Question,
             "Set up Clipboard Guard",
-            &format!("Found: {}.\nSetting up changes their settings so secrets are blocked. Backups are kept.", found.join(", ")),
+            &format!(
+                "{}{}Setting up changes their settings so secrets are blocked. Backups are kept.",
+                if found.is_empty() { String::new() } else { format!("Found: {}.\n", found.join(", ")) },
+                if old.is_empty() { String::new() } else { format!("Using another copy of Clipboard Guard: {}.\n", old.join(", ")) },
+            ),
             &[("Set Up", sel!(setUp:)), ("Not Now", sel!(keep:))],
         );
     }
@@ -690,9 +695,10 @@ pub fn run() {
     watcher.ivars().borrow_mut().escape_works = escape_works;
     watcher.check(false);
     // Asked once, when the app is first opened and nothing is set up yet.
+    // Asked too when the harnesses still run an older copy, which would keep the old rules.
     if app::bundle().is_some() && !setup_asked() {
         let _ = set_setup_asked();
-        if install::configured_names(false).is_empty() {
+        if install::configured_names(false).is_empty() || !install::elsewhere().is_empty() {
             watcher.set_up_question();
         }
     }

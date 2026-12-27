@@ -372,7 +372,45 @@ fn watcher(install: bool) -> io::Result<String> {
 /// Sets up the icon and starts it now.
 #[cfg(target_os = "macos")]
 pub fn start_watcher() -> io::Result<()> {
+    let path = login_item();
+    // A login item that already points here is only started: writing it again from Finder
+    // would lose the config folders it remembers from your shell.
+    let program = xml(&binary()?);
+    if std::fs::read_to_string(&path).is_ok_and(|text| text.contains(&format!("<string>{program}</string>"))) {
+        // SAFETY: getuid cannot fail.
+        let domain = format!("gui/{}", unsafe { libc::getuid() });
+        let launchctl = |args: &[&str]| std::process::Command::new("/bin/launchctl").args(args).output().map(|o| o.status);
+        launchctl(&["bootstrap", &domain, &path.to_string_lossy()])?;
+        if launchctl(&["kickstart", &format!("{domain}/{LABEL}")])?.success() {
+            return Ok(());
+        }
+    }
     watcher(true).map(drop)
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn xml(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+/// The file that names the program a harness runs.
+fn config_file(name: &str) -> PathBuf {
+    match name {
+        "claude" => config_dir(name).join("settings.json"),
+        "codex" => config_dir(name).join("hooks.json"),
+        "pi" | "omp" => config_dir(name).join("extensions/clipboard-guard.ts"),
+        "hermes" => config_dir(name).join("plugins/clipboard-guard/__init__.py"),
+        _ => directory().join("deepseek-hooks.json"),
+    }
+}
+
+/// Harnesses that run another copy of this program, for example an older command-line install.
+pub fn elsewhere() -> Vec<&'static str> {
+    let Ok(program) = binary() else { return Vec::new() };
+    configured_names(false)
+        .into_iter()
+        .filter(|n| std::fs::read_to_string(config_file(n)).is_ok_and(|text| !text.contains(&program)))
+        .collect()
 }
 
 /// Harnesses present on this machine that are not set up.
@@ -380,9 +418,9 @@ pub fn missing() -> Vec<&'static str> {
     HARNESSES.into_iter().filter(|n| config_dir(n).is_dir() && !configured(n)).collect()
 }
 
-/// Sets up those harnesses. True if Codex hooks were added, which the user has to trust.
-pub fn set_up_missing(exe: &Path) -> Result<bool, String> {
-    let names = missing();
+/// Sets up these harnesses with the program `exe`. True if Codex hooks were added or changed,
+/// which the user has to trust.
+pub fn set_up(exe: &Path, names: Vec<&str>) -> Result<bool, String> {
     if names.is_empty() {
         return Ok(false);
     }
@@ -426,7 +464,6 @@ fn watcher(install: bool) -> io::Result<String> {
         file(&path, None)?;
         return Ok(path.display().to_string());
     }
-    let xml = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
     let log = xml(&home().join("Library/Logs/clipboard-guard.log").to_string_lossy());
     // launchd does not inherit your shell, so keep custom config folders for updates.
     let variables: String = config_variables()
@@ -441,7 +478,7 @@ fn watcher(install: bool) -> io::Result<String> {
   <key>ProgramArguments</key><array><string>{}</string><string>watch</string></array>
   <key>EnvironmentVariables</key><dict>{variables}</dict>
   <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
   <key>LimitLoadToSessionType</key><string>Aqua</string>
   <key>ProcessType</key><string>Interactive</string>
   <key>StandardOutPath</key><string>{log}</string>

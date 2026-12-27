@@ -153,7 +153,10 @@ pub fn download(version: &str) -> Result<PathBuf, String> {
         .create(&staging)
         .map_err(|e| format!("cannot write next to {}: {e}", exe.display()))?;
     let result = stage_and_swap(version, &staging, &exe);
-    let _ = std::fs::remove_dir_all(&staging);
+    // If the app could not be put back, the old copy is in the staging folder: keep it.
+    if exe.exists() {
+        let _ = std::fs::remove_dir_all(&staging);
+    }
     result.map(|()| exe)
 }
 

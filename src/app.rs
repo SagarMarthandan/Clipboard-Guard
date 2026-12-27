@@ -17,12 +17,20 @@ fn tell(message: &str) {
     let _ = Command::new("/usr/bin/osascript").args(["-e", &script]).output();
 }
 
+fn read_only(path: &str) -> bool {
+    let Ok(path) = std::ffi::CString::new(path) else { return false };
+    // SAFETY: statvfs fills the zeroed struct from a NUL-terminated path.
+    let mut info: libc::statvfs = unsafe { std::mem::zeroed() };
+    unsafe { libc::statvfs(path.as_ptr(), &mut info) == 0 && info.f_flag & libc::ST_RDONLY != 0 }
+}
+
 /// Opening the app puts its icon in the menu bar, through the login item so that there is
 /// only ever one copy and it comes back after a restart.
 pub fn open() {
     let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     // Hooks would point at a place that disappears.
-    if exe.starts_with("/Volumes/") || exe.contains("/AppTranslocation/") {
+    // A disk image is read-only; an external drive is fine.
+    if read_only(&exe) || exe.contains("/AppTranslocation/") {
         tell("Drag Clipboard Guard to the Applications folder first, then open it from there.");
         return;
     }

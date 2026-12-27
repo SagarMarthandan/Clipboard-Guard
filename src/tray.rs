@@ -170,7 +170,7 @@ pub fn run() -> Result<(), String> {
             Ok(Command::SetUp) => {
                 let exe = exe.clone();
                 handle.update(|t| (t.busy, t.note) = (true, Some("Setting up…".into())));
-                let result = install::set_up_missing(&exe);
+                let result = install::set_up(&exe, install::missing());
                 handle.update(|t| {
                     t.busy = false;
                     match result {
