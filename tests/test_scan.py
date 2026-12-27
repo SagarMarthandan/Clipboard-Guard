@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""Rule tests. Fake secrets are assembled at runtime so no file holds a token-shaped string."""
+import json
+import os
+import subprocess
+import tempfile
+import time
+import unittest
+
+BINARY = os.path.join(os.path.dirname(__file__), "..", "build", "clipguard")
+HOME = tempfile.mkdtemp()
+ENV = {**os.environ, "CLIPGUARD_HOME": HOME}
+
+
+def scan(text):
+    out = subprocess.run([BINARY, "scan"], input=text.encode(), capture_output=True, check=True, env=ENV)
+    return json.loads(out.stdout)
+
+
+def j(*parts):
+    return "".join(parts)
+
+
+A = "Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4z"  # 32 characters
+B64 = "eyJ" + A[:12]
+
+# rule: (level, must match, near misses)
+CASES = {
+    "private-key": ("high", [j("-----BEGIN ", "PRIVATE KEY-----\n", A), j("-----BEGIN RSA ", "PRIVATE KEY-----\nx\n-----END RSA ", "PRIVATE KEY-----")],
+                    [j("-----BEGIN ", "PUBLIC KEY-----"), "keep your private key safe"]),
+    "jwt": ("high", [j(B64, ".", B64, ".", A)], [j(B64, ".", B64), "eyJ.eyJ.abc"]),
+    "apple-token": ("high", [j("a", "0123456789abcdef" * 2, ".0.abc.", A)], ["a1234.0.abc.def"]),
+    "apple-user-id": ("high", [j("001234.", "0123456789abcdef" * 2, ".1234")], ["001234.abcdef.1234"]),
+    "aws-access-key": ("high", [j("AKIA", "ABCDEFGH12345678"), j("ASIA", "ABCDEFGH12345678")], [j("AKIA", "ABC"), "ASIAN MARKETS"]),
+    "github-token": ("high", [j("gh", "p_", A, "abcd"), j("github_", "pat_", A)], [j("gh", "p_short"), "ghp_ prefix"]),
+    "gitlab-token": ("high", [j("gl", "pat-", A[:20])], ["glpat-short"]),
+    "slack-token": ("high", [j("xo", "xb-1234567890-", A), j("https://hooks.slack", ".com/services/T000AAAA/B000BBBB/", A)], ["xoxo-hugs"]),
+    "stripe-key": ("high", [j("sk_", "live_", A), j("wh", "sec_", A)], [j("pk_", "live_", A), "task_test_runner"]),
+    "anthropic-key": ("high", [j("sk-", "ant-api03-", A)], ["sk-ant-short"]),
+    "openai-key": ("high", [j("sk-", "proj-", A, A), j("sk-", A)], ["sk-this-is-a-long-css-class-name-for-a-skeleton", "task-" + A]),
+    "google-key": ("high", [j("AI", "za", A, "abc"), j("ya", "29.", A), j("GOC", "SPX-", A)], ["AIzaShort"]),
+    "url-password": ("high", [j("postgres://admin:", "s3cr3tpw", "@db.internal/app")],
+                     ["postgres://user:${DB_PASS}@host/db", "https://example.com:8080/a@b", j("postgres://u:", "password", "@localhost")]),
+    "card-number": ("high", [j("4111 1111 ", "1111 1111"), j("55555555", "55554444"), j("3782-822463-", "10005")],
+                    ["4111 1111 1111 1112", "1700000000000", "0000000000000000", "v4111111111111111", "DE89 3704 0044 0532 0130 01"]),
+    "iban": ("high", [j("DE89 3704 0044 ", "0532 0130 00"), j("GB82WEST", "12345698765432")],
+             ["DE89 3704 0044 0532 0130 01", "DE89 3704", "XX89370400440532013000"]),
+    "assignment": ("medium", [j("password=", "hunter2!"), j('"api_key": "', "abcdefgh", '"'), j("DB_PASSWORD: ", "Tr0ub4dor&3")],
+                   ["password=changeme", "token=${TOKEN}", "const token = getToken()", "password: string", "secret = process.env.SECRET",
+                    "token: event.token", "password=********", "max_tokens: 4096"]),
+    "aws-secret-key": ("medium", [j("aws_secret_access_key = ", A, "abcdEFGH")], [j("commit ", A, "abcdEFGH")]),
+    "password-hash": ("medium", [j("$2b", "$12$", A, A[:21])], ["$2b$12$short", "$20 and $2"]),
+    "email": ("medium", [j("jane.doe", "@", "company.de")], ["git@github.com:a/b.git", "a@example.com", "icon@2x.png", "@Override"]),
+    "phone": ("medium", [j("+49 170 ", "1234567"), j("0170 ", "1234567"), j("(415) ", "555-0132")],
+              ["+1 -1", "2026-12-27", "192.168.178.100", "+12345"]),
+    "german-tax-id": ("medium", [j("8609574", "2719"), j("86 095 ", "742 719")], ["86095742718", "12345678901"]),
+}
+
+
+class Rules(unittest.TestCase):
+    def test_must_match(self):
+        for rule, (level, hits, _) in CASES.items():
+            for text in hits:
+                with self.subTest(rule=rule, text=text):
+                    self.assertIn((rule, level), [(f["rule"], f["level"]) for f in scan(f"before {text}\n")])
+
+    def test_near_misses(self):
+        for rule, (_, _, misses) in CASES.items():
+            for text in misses:
+                with self.subTest(rule=rule, text=text):
+                    self.assertNotIn(rule, [f["rule"] for f in scan(text)])
+
+    def test_plain_hashes_and_uuids_are_quiet(self):
+        self.assertEqual(scan("d41d8cd98f00b204e9800998ecf8427e\n4b825dc642cb6eb9a060e54bf8d69288fbee4904\n"
+                              "550e8400-e29b-41d4-a716-446655440000\n"), [])
+
+    def test_offsets_are_utf16_and_value_is_never_output(self):
+        key = j("AKIA", "ABCDEFGH12345678")
+        out = scan("😀 " + key)
+        self.assertEqual([(f["start"], f["end"]) for f in out], [(3, 23)])
+        self.assertNotIn(key, json.dumps(out))
+
+    def test_overlaps_merge(self):
+        found = scan(j("token=", "gh", "p_", A, "abcd"))
+        self.assertEqual([(f["rule"], f["level"]) for f in found], [("github-token", "high")])
+
+    def test_batch(self):
+        out = subprocess.run([BINARY, "scan", "--batch"], input=json.dumps(["clean", j("AKIA", "ABCDEFGH12345678")]).encode(),
+                             capture_output=True, check=True, env=ENV)
+        self.assertEqual([len(f) for f in json.loads(out.stdout)], [0, 1])
+
+    def test_one_megabyte_is_fast(self):
+        lines = ["let value = compute(input, 42) // see https://host/path at 12:30 +1 sk- ASIA @ 01 (x)",
+                 "2026-12-27T10:11:12Z INFO request id=4821 took 13ms user=anon status=200"]
+        text = ("\n".join(lines) + "\n") * (1_048_576 // 170 + 1)
+        text = text[:1_048_576]
+        best = min(self.timed(text) for _ in range(3))
+        print(f"\n1 MB scan: {best * 1000:.0f} ms")
+        self.assertLess(best, 0.1)
+
+    def timed(self, text):
+        start = time.perf_counter()
+        scan(text)
+        return time.perf_counter() - start
+
+
+def hook(event, **fields):
+    out = subprocess.run([BINARY, "hook"], input=json.dumps({"hook_event_name": event, **fields}).encode(),
+                         capture_output=True, check=True, env=ENV)
+    return json.loads(out.stdout) if out.stdout else None
+
+
+class Hooks(unittest.TestCase):
+    key = j("AKIA", "ABCDEFGH12345678")
+
+    def test_prompt(self):
+        self.assertIsNone(hook("UserPromptSubmit", prompt="hello"))
+        blocked = hook("UserPromptSubmit", prompt=self.key)
+        self.assertEqual(blocked["decision"], "block")
+        self.assertNotIn(self.key, json.dumps(blocked))
+        warned = hook("UserPromptSubmit", prompt=j("jane.doe", "@", "company.de"))
+        self.assertNotIn("decision", warned)
+
+    def test_tool_output_keeps_its_shape(self):
+        response = {"stdout": "k=" + self.key, "stderr": "", "interrupted": False, "isImage": False}
+        out = hook("PostToolUse", tool_name="Bash", tool_response=response)["hookSpecificOutput"]["updatedToolOutput"]
+        self.assertEqual(out, {**response, "stdout": "k=[REDACTED by clipguard: AWS access key]"})
+        self.assertIs(out["interrupted"], False)
+        self.assertIsNone(hook("PostToolUse", tool_response={"stdout": "clean"}))
+
+    def test_markers_are_not_written_back(self):
+        text = "[REDACTED by clipguard: AWS access key]"
+        for tool_input in ({"content": text}, {"new_string": text}, {"edits": [{"new_string": text}]}):
+            reply = hook("PreToolUse", tool_input=tool_input)
+            self.assertEqual(reply["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertIsNone(hook("PreToolUse", tool_input={"content": "fine"}))
+
+
+if __name__ == "__main__":
+    unittest.main()
