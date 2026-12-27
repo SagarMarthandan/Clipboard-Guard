@@ -218,6 +218,18 @@ class Bypasses(unittest.TestCase):
             with self.subTest(password=password[:2]):
                 self.assertTrue(scan(j("postgres://u:", password, "@host/db")))
 
+    def test_secret_named_by_its_json_key(self):
+        secret = j(A, "abcdEFGH")
+        value = {"AccessKeyId": self.key, "SecretAccessKey": secret}
+        out = hook("PostToolUse", tool_response=value)
+        self.assertNotIn(secret, json.dumps(out))
+        self.assertNotIn(self.key, json.dumps(out))
+
+    def test_url_templates_stay_quiet(self):
+        for password in ("$password", "$DB_PASS2", "%(password)s", "${DB_PASS}"):
+            with self.subTest(password=password):
+                self.assertEqual(scan(j("postgres://user:", password, "@host/db")), [])
+
     def test_keys_numbers_and_fake_image_blocks(self):
         for value in ({self.key: 1}, {"type": "image", "text": self.key}, {"data": self.key},
                       {"n": int(j("4111", "1111" * 3))}):
@@ -263,6 +275,10 @@ class HermesPlugin(unittest.TestCase):
         self.assertNotIn(key, on["transform_terminal_output"](output=key))
         marker = "[REDACTED by clipboard-guard: AWS access key]"
         self.assertEqual(on["pre_tool_call"](tool_name="write_file", args={"content": marker})["action"], "block")
+        aws = json.dumps({"AccessKeyId": key, "SecretAccessKey": A + "abcdEFGH"})
+        redacted = on["transform_tool_result"](result=aws)
+        self.assertNotIn(key, redacted)
+        self.assertNotIn(A, redacted)
         repeated = '{"a": "%s", "a": "x"}' % key
         self.assertNotIn(key, on["transform_tool_result"](result=repeated))
         self.assertNotIn(key, on["transform_tool_result"](result="[" * 100_000 + key))

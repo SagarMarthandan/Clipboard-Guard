@@ -267,8 +267,11 @@ fn is_url_placeholder(value: &str) -> bool {
     let v = value.to_lowercase();
     let wrapped = |open: &str, close: char| v.starts_with(open) && v.ends_with(close);
     // ${NAME}, $NAME, <name>, {{name}} and %s. A real password may start with any of these characters.
-    let variable = value.strip_prefix('$').is_some_and(|n| n.bytes().all(|b| b.is_ascii_uppercase() || b == b'_'));
-    wrapped("${", '}') || wrapped("<", '>') || wrapped("{", '}') || variable || v == "%s" || distinct(&v) <= 2 || v.contains("redacted")
+    let variable = value.strip_prefix('$').is_some_and(|n| {
+        n.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+            || n.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+    });
+    wrapped("${", '}') || wrapped("<", '>') || wrapped("{", '}') || wrapped("%(", 's') || variable || v == "%s" || distinct(&v) <= 2 || v.contains("redacted")
         || ["password", "changeme", "secret", "example", "dummy"].contains(&v.as_str())
 }
 

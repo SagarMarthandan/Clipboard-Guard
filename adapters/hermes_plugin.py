@@ -18,25 +18,37 @@ def _scan(value):
         return None
 
 
+def _parse(text):
+    """The object or list in a JSON string, or None."""
+    if not isinstance(text, str):
+        return None
+    try:
+        data = json.loads(text)
+    except (ValueError, RecursionError):
+        return None
+    return data if isinstance(data, (dict, list)) else None
+
+
 def _redact_result(result=None, **_):
     if result is None:
         return None
-    data = result
-    if isinstance(result, str):
-        # Also scan JSON as data, so that escapes are decoded.
-        try:
-            data = json.loads(result)
-        except (ValueError, RecursionError):
-            pass
-    # The original is scanned too: parsing drops all but the last of a repeated key.
-    scanned = _scan({"original": result, "data": data})
-    if scanned is None:
+    # First as it is: parsing drops all but the last of a repeated key.
+    first = _scan(result)
+    if first is None:
         return UNSCANNED
-    if not scanned["high"]:
+    out, found = first["value"], bool(first["high"])
+    # Then JSON as data, so that escapes are decoded.
+    data = _parse(out)
+    if data is not None:
+        second = _scan(data)
+        if second is None:
+            return UNSCANNED
+        if second["high"] or found:
+            out, found = json.dumps(second["value"]), True
+    elif found and _parse(result) is not None:
+        return UNSCANNED
+    if not found:
         return None
-    original, out = scanned["value"]["original"], scanned["value"]["data"]
-    if out == data:
-        out = original
     return out if isinstance(out, str) else json.dumps(out)
 
 

@@ -45,11 +45,33 @@ pub fn text(input: &str, allow: &Allowlist, found: &mut Found) -> String {
 /// chance match. Anything with line breaks is scanned, so lists of values are not skipped.
 fn is_binary(s: &str) -> bool {
     let body = match s.strip_prefix("data:").and_then(|url| url.split_once(";base64,")) {
-        // A real media type is short and plain.
-        Some((kind, body)) if kind.len() < 64 && kind.bytes().all(|b| b.is_ascii_alphabetic() || b"/+.-".contains(&b)) => body,
+        // Only a short, known kind of media, so the header cannot hide a value.
+        Some((kind, body))
+            if kind.len() < 64
+                && ["image/", "audio/", "video/", "font/", "application/"].iter().any(|k| kind.starts_with(k)) =>
+        {
+            body
+        }
         _ => s,
     };
     body.len() >= 256 && body.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b))
+}
+
+/// Some secrets are only recognisable next to their name, as in {"SecretAccessKey": "..."}.
+fn named(key: &str, value: &str, allow: &Allowlist, found: &mut Found) -> Option<String> {
+    let joined = format!("{key}={value}");
+    let offset = key.len() + 1;
+    let mut out = value.to_string();
+    let mut changed = false;
+    // Back to front, so earlier offsets stay valid.
+    for finding in scan(&joined, allow).into_iter().rev() {
+        if finding.level == Level::High && finding.start >= offset {
+            found.high.insert(finding.name);
+            out.replace_range(finding.start - offset..finding.end - offset, &marker(finding.name));
+            changed = true;
+        }
+    }
+    changed.then_some(out)
 }
 
 /// Replaces high findings in every nested key, string and number.
@@ -68,6 +90,11 @@ pub fn value(input: &mut Value, allow: &Allowlist, found: &mut Found) {
             let mut out = Map::new();
             for (key, mut item) in std::mem::take(map) {
                 value(&mut item, allow, found);
+                if let Value::String(s) = &item {
+                    if let Some(redacted) = (!is_binary(s)).then(|| named(&key, s, allow, found)).flatten() {
+                        item = Value::String(redacted);
+                    }
+                }
                 let name = text(&key, allow, found);
                 let mut unique = name.clone();
                 let mut n = 2;
