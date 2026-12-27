@@ -49,3 +49,14 @@ assert.equal(held[0].role, "user");
 const failed = await broken.tool_result({ toolName: "bash", content: [{ type: "text", text: key }] }, ctx);
 assert.ok(!JSON.stringify(failed).includes(key));
 console.log("adapter: all checks passed");
+
+// The "Protect AI Tools" switch. Off: everything passes, and nothing seen then is remembered as clean.
+const secret = { messages: [{ role: "user", content: `switched ${key}` }] };
+writeFileSync(join(dir, "protection.json"), '{"on":false}');
+assert.deepEqual(await on.input({ text: `use ${key}` }, ctx), { action: "continue" });
+assert.equal(await on.context(secret, ctx), undefined);
+assert.equal(await on.tool_result({ toolName: "bash", content: [{ type: "text", text: key }] }, ctx), undefined);
+assert.equal((await on.tool_call({ toolName: "write", input: { content: marker } })).block, true, "markers still guarded");
+writeFileSync(join(dir, "protection.json"), '{"on":true}');
+assert.equal((await on.context(secret, ctx)).messages[0].content, `switched ${marker}`);
+console.log("adapter: protection switch passed");

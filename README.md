@@ -102,6 +102,7 @@ The macOS app, the Linux install script and `clipboard-guard install watcher` ad
 | Menu | macOS (menu bar) | Linux (tray) |
 |---|---|---|
 | Set up your AI tools | Yes | Yes |
+| **Protect AI Tools**: switch blocking and redaction off and on | Yes | Yes |
 | Uninstall | Yes | `clipboard-guard uninstall` |
 | Pause or resume clipboard warnings (10 minutes, 1 hour, 8 hours, until resumed) | Yes | No clipboard warning on Linux |
 | Alert counts | Yes | No clipboard warning on Linux |
@@ -109,7 +110,9 @@ The macOS app, the Linux install script and `clipboard-guard install watcher` ad
 | Check for updates, and switch the daily check on or off | Yes | Yes |
 | Quit | Yes | Yes |
 
-The icon is dimmed while warnings are paused. Pausing never switches off blocking or redaction in your harnesses. After **Quit**, the icon comes back at your next login, or right away with `clipboard-guard install watcher`.
+The icon is dimmed while warnings are paused. Pausing never switches off blocking or redaction in your harnesses.
+
+**Protect AI Tools** does that, and only that: clipboard warnings carry on. It takes effect at once, without restarting sessions. While it is off, **secrets you type or a tool reads go to the model**, and the menu bar shows **Off** next to the icon. It is switched back on when the icon quits or starts again, for example at your next login. Writing a redaction marker over a real secret stays blocked. Anything running as your user, an AI agent included, could change the switch's file. After **Quit**, the icon comes back at your next login, or right away with `clipboard-guard install watcher`.
 
 On Linux the icon needs a desktop with StatusNotifierItem support, such as KDE Plasma. GNOME needs the [AppIndicator extension](https://extensions.gnome.org/extension/615/appindicator-support/). It has been tested against a stand-in tray host on a real D-Bus session, **not yet on a real desktop**. If you already had Clipboard Guard on Linux, run `clipboard-guard install watcher` once to add the icon and the application menu entry.
 
@@ -157,7 +160,7 @@ A tool that reads your clipboard in the background should be easy to check.
 | The update check sends nothing about you or your clipboard | It requests one GitHub address. GitHub sees your IP address, as for any download |
 | Starts only `launchctl`, `curl`, `tar`, itself, and `osascript` for the app's start-up error dialog | Search `src/` for `Command::new` |
 | Runs as your user. No administrator rights, no Accessibility permission | `src/install.rs` |
-| Clipboard text is never saved or logged. Stored: alert counts, the pause time, two marker files (first-launch question asked, and a Claude setting that was added), the update on/off switch, the icon's process number, and salted hashes of values you allow | Look in `~/.config/clipboard-guard` and `~/Library/Logs/clipboard-guard.log` |
+| Clipboard text is never saved or logged. Stored: alert counts, the pause time, two marker files (first-launch question asked, and a Claude setting that was added), the update and protection switches, the icon's process number, and salted hashes of values you allow | Look in `~/.config/clipboard-guard` and `~/Library/Logs/clipboard-guard.log` |
 | Small dependency set, locked to exact versions (the Linux tray adds a D-Bus library and its dependencies) | `Cargo.toml`, `Cargo.lock` |
 
 The panel shows the first four and last two characters of most findings, so you can tell which one it is. Passwords and private keys show nothing.

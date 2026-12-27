@@ -2,6 +2,12 @@
 
 All notable changes to Clipboard Guard, newest first. Versions follow [semantic versioning](https://semver.org).
 
+## [Unreleased]
+
+### Added
+
+- **Protect AI Tools** in the macOS and Linux menus switches blocking and redaction in your AI tools off and on. It is back on whenever the icon starts.
+
 ## [2.0.0] - 2026-12-27
 
 ### Read before upgrading

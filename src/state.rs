@@ -159,6 +159,16 @@ pub fn set_setup_asked() -> io::Result<()> {
     write("setup-asked", &json!(true))
 }
 
+/// The "Protect AI Tools" switch in the menu. On unless it was explicitly switched off.
+pub fn protection_on() -> bool {
+    read("protection.json").and_then(|v| v["on"].as_bool()).unwrap_or(true)
+}
+
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
+pub fn set_protection(on: bool) -> io::Result<()> {
+    write("protection.json", &json!({"on": on}))
+}
+
 /// Alert counts by rule, for tuning noisy rules.
 pub fn counts() -> BTreeMap<String, u64> {
     read("counts.json")

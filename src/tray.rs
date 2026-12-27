@@ -1,6 +1,6 @@
 //! Linux tray icon (StatusNotifierItem): what is set up, updates and Quit. There is no clipboard
 //! warning on Linux, so there is nothing to pause or count.
-use crate::state::{holder, set_update_checks, single_instance, update_checks_enabled};
+use crate::state::{holder, protection_on, set_protection, set_update_checks, single_instance, update_checks_enabled};
 use crate::{install, update};
 use ksni::blocking::TrayMethods;
 use ksni::menu::{CheckmarkItem, MenuItem, StandardItem};
@@ -18,6 +18,7 @@ enum Command {
     Check,
     Install,
     ToggleDaily,
+    ToggleProtection,
     SetUp,
     Quit,
 }
@@ -31,6 +32,8 @@ struct Tray {
     /// Something the user still has to do after an update. Stays until clicked.
     todo: Option<String>,
     daily: bool,
+    /// The "Protect AI Tools" switch.
+    protect: bool,
     busy: bool,
     /// Harnesses found on this machine but not set up yet.
     missing: String,
@@ -64,7 +67,7 @@ impl ksni::Tray for Tray {
     }
 
     fn status(&self) -> ksni::Status {
-        if self.todo.is_some() { ksni::Status::NeedsAttention } else { ksni::Status::Active }
+        if self.todo.is_some() || !self.protect { ksni::Status::NeedsAttention } else { ksni::Status::Active }
     }
 
     fn attention_icon_pixmap(&self) -> Vec<ksni::Icon> {
@@ -86,6 +89,20 @@ impl ksni::Tray for Tray {
             items.push(StandardItem { label, activate, ..Default::default() }.into());
         }
         items.push(MenuItem::Separator);
+        items.push(
+            CheckmarkItem {
+                label: "Protect AI Tools".into(),
+                checked: self.protect,
+                activate: Box::new(|tray: &mut Self, _| {
+                    let _ = tray.commands.send(Command::ToggleProtection);
+                }),
+                ..Default::default()
+            }
+            .into(),
+        );
+        if !self.protect {
+            items.push(text("Secrets can reach your AI tools"));
+        }
         if !self.missing.is_empty() {
             items.push(action(format!("Set up: {}", self.missing), !self.busy, || Command::SetUp));
         }
@@ -148,10 +165,12 @@ pub fn run() -> Result<(), String> {
         return Ok(());
     };
 
+    // Switching off lasts only as long as the icon that shows it.
+    set_protection(true).map_err(failed)?;
     let (commands, received) = channel();
     let todo = std::env::var("CLIPBOARD_GUARD_TODO").ok().filter(|n| !n.is_empty());
     let note = std::env::var_os("CLIPBOARD_GUARD_UPDATED").map(|_| "Updated. Restart open harness sessions.".to_string());
-    let tray = Tray { commands, harnesses: harnesses(), note, offer: None, todo, daily: update_checks_enabled(), busy: false,
+    let tray = Tray { commands, harnesses: harnesses(), note, offer: None, todo, daily: update_checks_enabled(), protect: true, busy: false,
         missing: install::missing().join(", ") };
     // At login the panel may not be ready yet.
     let handle = tray.assume_sni_available(true).spawn().map_err(|e| format!("could not start the tray icon: {e}"))?;
@@ -161,7 +180,15 @@ pub fn run() -> Result<(), String> {
     loop {
         let wait = next_check.saturating_duration_since(Instant::now()).min(Duration::from_secs(60));
         match received.recv_timeout(wait) {
-            Ok(Command::Quit) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
+            Ok(Command::Quit) | Err(RecvTimeoutError::Disconnected) => {
+                let _ = set_protection(true);
+                return Ok(());
+            }
+            Ok(Command::ToggleProtection) => {
+                if let Err(error) = set_protection(!protection_on()) {
+                    handle.update(|t| t.note = Some(format!("Could not save: {error}")));
+                }
+            }
             Ok(Command::ToggleDaily) => {
                 if let Err(error) = set_update_checks(!update_checks_enabled()) {
                     handle.update(|t| t.note = Some(format!("Could not save: {error}")));
@@ -241,7 +268,8 @@ pub fn run() -> Result<(), String> {
         }
         // Picks up changes made from the command line.
         let (names, daily, missing) = (harnesses(), update_checks_enabled(), install::missing().join(", "));
-        handle.update(|t| (t.harnesses, t.daily, t.missing) = (names, daily, missing));
+        let protect = protection_on();
+        handle.update(|t| (t.harnesses, t.daily, t.missing, t.protect) = (names, daily, missing, protect));
     }
 }
 
