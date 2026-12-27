@@ -366,6 +366,15 @@ pub fn run(names: &[&str], install: bool) {
     }
 }
 
+/// The names that are currently set up.
+pub fn configured_names(include_watcher: bool) -> Vec<&'static str> {
+    let mut names: Vec<&str> = HARNESSES.into_iter().filter(|n| configured(n)).collect();
+    if include_watcher && configured("watcher") {
+        names.push("watcher");
+    }
+    names
+}
+
 pub fn status() {
     for name in HARNESSES.into_iter().chain(["watcher"]) {
         let state = match (configured(name), name == "watcher" || config_dir(name).is_dir()) {

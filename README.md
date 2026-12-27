@@ -1,8 +1,8 @@
-# Clipboard Guard
+# <img src="assets/icon.svg" width="48" alt=""> Clipboard Guard
 
 Keeps secrets and personal data out of AI coding harnesses on macOS and Linux. It blocks or redacts them inside the harness, and on macOS it also warns you when the clipboard holds them.
 
-Everything runs locally: no network calls, no LLM. The same text and rules always give the same verdict, and clipboard content is never written to disk or logs.
+Scanning is local: no LLM, no network. The same text and rules always give the same verdict, and clipboard content is never written to disk or logs. The only thing that goes online is the [update check](#updates).
 
 ## Install
 
@@ -56,9 +56,23 @@ In Claude Code, Codex and the others, a secret you type can still be saved in lo
 
 ## Clipboard warning (macOS)
 
-`clipboard-guard install watcher` starts it at login. A small panel appears when you copy something high-level, and again when you switch to a terminal, VS Code, Cursor, Zed, Claude or Codex. The list is in `src/watch.rs`.
+`clipboard-guard install watcher` starts it at login. A panel appears in the middle of the screen when you copy something high-level, and again when you switch to a terminal, VS Code, Cursor, Zed, Claude or Codex. The list is in `src/watch.rs`.
+
+Press **Escape** to close it. The panel never takes keyboard focus, so your typing and pasting go where they did before. While it is open, Escape closes the panel instead of reaching your app.
 
 Linux has no clipboard warning yet.
+
+## Updates
+
+On macOS the watcher asks GitHub for the latest version number shortly after it starts and then once a day. If there is a newer one, a panel offers **Update now** or **Later**. Nothing is installed until you choose.
+
+```sh
+clipboard-guard update          # install the latest release
+clipboard-guard update --check  # only look
+clipboard-guard update off      # stop the daily check (`on` resumes)
+```
+
+An update downloads the release over HTTPS, verifies its checksum, replaces the program in one step and rewrites the hooks and adapters you already have set up. Restart open harness sessions afterwards. Linux has no watcher, so run the command yourself. Homebrew and npm installs are left to those tools, and you are told which command to run. `v0.1.2` is the first version that can update itself.
 
 ## Resource use
 
@@ -70,7 +84,7 @@ Measured on macOS 27, Apple silicon.
 | Clipboard watcher CPU | 0% when idle; about 1 second of CPU time per hour |
 | One harness check | About 11 MB for about 10 ms, then the process exits |
 | Scanning 1 MB of text | About 15 ms |
-| Program on disk | About 1.8 MB |
+| Program on disk | About 1.9 MB |
 
 The watcher checks every 0.4 seconds whether the clipboard changed, and reads it only when it did. `ps` shows a larger number (about 70 MB) because it counts system libraries shared with other apps.
 
@@ -80,10 +94,11 @@ A tool that reads your clipboard in the background should be easy to check.
 
 | Claim | How to check it |
 |---|---|
-| No network access. The program opens no sockets and contains no networking code | `lsof -a -p "$(pgrep -f 'clipboard-guard watch')" -i` prints nothing |
-| Starts one other program only: `/bin/launchctl`, to install or remove the watcher | Search `src/` for `Command::new` |
+| Scanning and harness hooks use no network. The program contains no networking code; the update check runs `/usr/bin/curl`, only against this repository's releases | `src/update.rs`. Turn it off with `clipboard-guard update off` |
+| The update check sends nothing about you or your clipboard | It requests one GitHub address. GitHub sees your IP address, as for any download |
+| Starts only `launchctl`, `curl`, `tar` and itself | Search `src/` for `Command::new` |
 | Runs as your user. No administrator rights, no Accessibility permission | `src/install.rs` |
-| Clipboard text is never saved or logged. Stored: alert counts, the pause time, an empty marker file, and salted hashes of values you allow | Look in `~/.config/clipboard-guard` and `~/Library/Logs/clipboard-guard.log` |
+| Clipboard text is never saved or logged. Stored: alert counts, the pause time, an empty marker file, the update on/off switch, and salted hashes of values you allow | Look in `~/.config/clipboard-guard` and `~/Library/Logs/clipboard-guard.log` |
 | Small dependency set, locked to exact versions | `Cargo.toml`, `Cargo.lock` |
 
 The panel shows the first four and last two characters of most findings, so you can tell which one it is. Passwords and private keys show nothing.
@@ -93,12 +108,13 @@ The panel shows the first four and last two characters of most findings, so you 
 **What it does not protect against**
 
 - Software already running as you can change its settings, pause it, or replace the program.
+- **Updates are not signature-checked.** The checksum comes from the same release as the download, so someone who took over this GitHub account could ship a malicious update to anyone who accepts it. If that matters to you, turn the check off and build from source.
 - A model or a person who deliberately disguises a secret (encoded, split up, spaced out) will get it through.
 - In Claude Code, the output of a failed command cannot be redacted. You get a warning.
 - Codex and DeepSeek Harness carry on if a hook crashes or times out, and so does Claude Code for tool output.
 - The allowlist hashes are not strong protection for a phone number if someone can read your files.
 
-**Downloads.** Use `v0.1.1` or later; `v0.1.0` was built before the fixes above.
+**Downloads.** Use `v0.1.2` or later; `v0.1.0` was built before the fixes above.
 
 The install script checks a checksum that comes from the same release, which catches a damaged download but not a compromised account. To avoid trusting prebuilt files, build from source. Releases after v0.1.0 also carry a signed build record:
 

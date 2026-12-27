@@ -298,7 +298,23 @@ fn digits(value: &str) -> Vec<u32> {
     value.chars().filter_map(|c| c.to_digit(10)).collect()
 }
 
+/// Unbroken, or grouped as printed on cards with one kind of separator. Without this,
+/// coordinate lists such as SVG paths are full of "card numbers".
+fn has_card_layout(value: &str) -> bool {
+    if value.bytes().all(|b| b.is_ascii_digit()) {
+        return true;
+    }
+    if value.contains(' ') && value.contains('-') {
+        return false;
+    }
+    let groups: Vec<usize> = value.split([' ', '-']).map(str::len).collect();
+    matches!(groups.as_slice(), [4, 4, 4, 1..=4] | [4, 4, 4, 4, 1..=3] | [4, 6, 4..=5])
+}
+
 fn is_card_number(value: &str) -> bool {
+    if !has_card_layout(value) {
+        return false;
+    }
     let d = digits(value);
     if !(13..=19).contains(&d.len()) || d.iter().all(|x| *x == d[0]) {
         return false;
