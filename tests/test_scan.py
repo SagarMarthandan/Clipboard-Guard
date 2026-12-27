@@ -48,7 +48,7 @@ CASES = {
     "assignment": ("medium", [j("password=", "hunter2!"), j('"api_key": "', "abcdefgh", '"'), j("DB_PASSWORD: ", "Tr0ub4dor&3")],
                    ["password=changeme", "token=${TOKEN}", "const token = getToken()", "password: string", "secret = process.env.SECRET",
                     "token: event.token", "password=********", "max_tokens: 4096"]),
-    "aws-secret-key": ("medium", [j("aws_secret_access_key = ", A, "abcdEFGH")], [j("commit ", A, "abcdEFGH")]),
+    "aws-secret-key": ("high", [j("aws_secret_access_key = ", A, "abcdEFGH")], [j("commit ", A, "abcdEFGH")]),
     "password-hash": ("medium", [j("$2b", "$12$", A, A[:21])], ["$2b$12$short", "$20 and $2"]),
     "email": ("medium", [j("jane.doe", "@", "company.de")], ["git@github.com:a/b.git", "a@example.com", "icon@2x.png", "@Override"]),
     "phone": ("medium", [j("+49 170 ", "1234567"), j("+49170", "1234567"), j("+49 (0)170 ", "1234567"), j("+1 (415) ", "555-0132"), j("0170 ", "1234567"), j("(415) ", "555-0132")],
@@ -86,11 +86,12 @@ class Rules(unittest.TestCase):
 
     def test_redact_nested_json(self):
         key = j("AKIA", "ABCDEFGH12345678")
-        value = {"a": [f"😀 {key}!", {"type": "image", "data": key}], "n": 1, "ok": True}
+        image = "iVBORw0KGgo" + "AKIA" * 80
+        value = {"a": [f"😀 {key}!", {"type": "image", "data": image}], "n": 1, "ok": True}
         out = subprocess.run([BINARY, "redact"], input=json.dumps(value).encode(), capture_output=True, check=True, env=ENV)
         out = json.loads(out.stdout)
         self.assertEqual(out["value"], {"a": ["😀 [REDACTED by clipboard-guard: AWS access key]!",
-                                             {"type": "image", "data": key}], "n": 1, "ok": True})
+                                             {"type": "image", "data": image}], "n": 1, "ok": True})
         self.assertEqual(out["high"], ["AWS access key"])
 
     def test_one_megabyte_is_fast(self):
@@ -170,11 +171,58 @@ class Hooks(unittest.TestCase):
         self.assertIsNone(hook("PreToolUse", tool_input={"content": "fine"}))
 
 
+class Bypasses(unittest.TestCase):
+    """Ways a secret got past an earlier version."""
+
+    key = j("AKIA", "ABCDEFGH12345678")
+    github = j("gh", "p_", A, "abcd")
+
+    def test_after_escapes_and_colour_codes(self):
+        for prefix in ("line\\n", "a\\t", "x\\u000a", "q%3D", "\x1b[32m", "\\u001b[1;31m", "\\x1b[0m"):
+            for secret in (self.key, self.github, j("4111", "1111" * 3)):
+                with self.subTest(prefix=prefix, secret=secret[:4]):
+                    self.assertTrue(scan(prefix + secret))
+
+    def test_still_not_inside_a_word(self):
+        for text in ("x" + self.key, "my" + self.github, "task-" + A, "]m" + "x" + self.key):
+            self.assertEqual(scan(text), [], text)
+
+    def test_neighbouring_cards_and_ibans(self):
+        card, other = j("4111 1111 ", "1111 1111"), j("5555 5555 ", "5555 4444")
+        self.assertEqual(len(scan(f"{card} {other}")), 2)
+        iban = j("DE89 3704 0044 ", "0532 0130 00")
+        self.assertEqual(len(scan(f"{iban} {iban}")), 2)
+
+    def test_keys_numbers_and_fake_image_blocks(self):
+        for value in ({self.key: 1}, {"type": "image", "text": self.key}, {"data": self.key},
+                      {"n": int(j("4111", "1111" * 3))}):
+            out = subprocess.run([BINARY, "redact"], input=json.dumps(value).encode(), capture_output=True, check=True, env=ENV)
+            self.assertNotIn(j("ABCDEFGH", "12345678"), json.dumps(json.loads(out.stdout)["value"]))
+            self.assertTrue(json.loads(out.stdout)["high"], value)
+
+    def test_hostile_hook_input_is_not_passed_on(self):
+        head = '{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_response":'
+        surrogate = head + '{"stdout":"' + self.key + ' \\ud83d"}}'
+        nested = head + "[" * 500 + '"' + self.key + '"' + "]" * 500 + "}"
+        for payload in (surrogate, nested):
+            out = subprocess.run([BINARY, "hook", "claude"], input=payload.encode(), capture_output=True, env=ENV)
+            self.assertEqual(out.returncode, 0)
+            self.assertIn("REDACTED by clipboard-guard", out.stdout.decode())
+            self.assertNotIn(self.key, out.stdout.decode())
+        for dialect, field in (("claude", "continue"), ("codex", "decision")):
+            out = subprocess.run([BINARY, "hook", dialect], input=(head + "[" * 100_000).encode(), capture_output=True, env=ENV)
+            self.assertIn(field, json.loads(out.stdout))
+
+    def test_prompt_of_unknown_shape_is_blocked(self):
+        self.assertEqual(hook("UserPromptSubmit")["decision"], "block")
+
+
 class HermesPlugin(unittest.TestCase):
     """Drives the experimental Hermes plugin with a fake host."""
 
     def load(self, binary):
-        source = open(os.path.join(os.path.dirname(__file__), "..", "adapters", "hermes_plugin.py")).read()
+        with open(os.path.join(os.path.dirname(__file__), "..", "adapters", "hermes_plugin.py")) as file:
+            source = file.read()
         scope = {}
         exec(compile(source.replace("__CLIPBOARD_GUARD_BIN__", binary), "plugin", "exec"), scope)
         hooks = {}

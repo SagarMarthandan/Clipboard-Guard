@@ -20,8 +20,8 @@ dir="${CLIPBOARD_GUARD_BIN_DIR:-$HOME/.local/bin}"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-curl -fsSL "$base/$name" -o "$tmp/$name"
-curl -fsSL "$base/$name.sha256" -o "$tmp/$name.sha256"
+curl --proto '=https' -fsSL "$base/$name" -o "$tmp/$name"
+curl --proto '=https' -fsSL "$base/$name.sha256" -o "$tmp/$name.sha256"
 if command -v sha256sum >/dev/null; then check="sha256sum -c"; else check="shasum -a 256 -c"; fi
 (cd "$tmp" && $check "$name.sha256" >/dev/null) || { echo "checksum mismatch; nothing installed" >&2; exit 1; }
 

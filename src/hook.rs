@@ -22,9 +22,23 @@ fn findings(text: &str, allow: &Allowlist) -> Found {
     found
 }
 
+/// True if unreadable input looks like the report of a finished tool call.
+pub fn is_tool_result(input: &[u8]) -> bool {
+    String::from_utf8_lossy(input).replace(' ', "").contains("\"hook_event_name\":\"PostToolUse\"")
+}
+
+pub fn unscanned_result(dialect: Dialect) -> Value {
+    let reason = "clipboard-guard could not scan a tool result";
+    match dialect {
+        // Claude Code can only replace output whose shape is known, so end the turn.
+        Dialect::Claude => json!({"continue": false, "stopReason": reason, "systemMessage": reason}),
+        Dialect::Feedback => json!({"decision": "block", "reason": format!("{reason}, so its output is withheld")}),
+    }
+}
+
 /// Text a tool call is about to add to a file.
 fn written(tool_input: &Value) -> Vec<String> {
-    let mut out: Vec<String> = ["content", "new_string"].iter().filter_map(|k| tool_input[*k].as_str().map(Into::into)).collect();
+    let mut out: Vec<String> = ["content", "new_string", "new_source"].iter().filter_map(|k| tool_input[*k].as_str().map(Into::into)).collect();
     out.extend(tool_input["edits"].as_array().into_iter().flatten().filter_map(|e| e["new_string"].as_str().map(Into::into)));
     // Codex edits files with apply_patch: only added lines count.
     if let Some(patch) = tool_input["command"].as_str().filter(|c| c.contains("*** Begin Patch")) {
@@ -37,7 +51,11 @@ fn written(tool_input: &Value) -> Vec<String> {
 pub fn reply(input: &Value, dialect: Dialect, allow: &Allowlist) -> Option<Value> {
     match input["hook_event_name"].as_str()? {
         "UserPromptSubmit" => {
-            let found = findings(input["prompt"].as_str().unwrap_or_default(), allow);
+            // An unexpected shape must not pass as clean.
+            let Some(prompt) = input["prompt"].as_str() else {
+                return Some(json!({"decision": "block", "reason": "clipboard-guard could not read the prompt"}));
+            };
+            let found = findings(prompt, allow);
             if !found.high.is_empty() {
                 let mut out = json!({"decision": "block", "reason": format!("Not sent, message contains: {}", list(&found.high))});
                 if dialect == Dialect::Claude {

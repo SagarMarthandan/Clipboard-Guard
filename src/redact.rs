@@ -2,7 +2,7 @@
 use crate::rules::{scan, Level};
 use crate::state::Allowlist;
 use regex::Regex;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
@@ -41,16 +41,41 @@ pub fn text(input: &str, allow: &Allowlist, found: &mut Found) -> String {
     out
 }
 
-/// Replaces high findings in every nested string value.
+/// Long base64, such as an image. Scanning it would corrupt it on a chance match.
+fn is_binary(s: &str) -> bool {
+    let body = match s.strip_prefix("data:") {
+        Some(url) => url.split_once(";base64,").map_or(s, |(_, body)| body),
+        None => s,
+    };
+    body.len() >= 256 && body.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/=\r\n".contains(&b))
+}
+
+/// Replaces high findings in every nested key, string and number.
 pub fn value(input: &mut Value, allow: &Allowlist, found: &mut Found) {
     match input {
-        Value::String(s) => *s = text(s, allow, found),
+        Value::String(s) if !is_binary(s) => *s = text(s, allow, found),
+        Value::Number(n) => {
+            let digits = n.to_string();
+            let redacted = text(&digits, allow, found);
+            if redacted != digits {
+                *input = Value::String(redacted);
+            }
+        }
         Value::Array(items) => items.iter_mut().for_each(|item| value(item, allow, found)),
         Value::Object(map) => {
-            // Image data is base64; a chance match would corrupt it.
-            if map.get("type").and_then(Value::as_str) != Some("image") {
-                map.values_mut().for_each(|item| value(item, allow, found));
+            let mut out = Map::new();
+            for (key, mut item) in std::mem::take(map) {
+                value(&mut item, allow, found);
+                let name = text(&key, allow, found);
+                let mut unique = name.clone();
+                let mut n = 2;
+                while out.contains_key(&unique) {
+                    unique = format!("{name} {n}");
+                    n += 1;
+                }
+                out.insert(unique, item);
             }
+            *map = out;
         }
         _ => {}
     }

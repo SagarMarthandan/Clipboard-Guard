@@ -43,6 +43,8 @@ struct Rule {
     accept: Accept,
     /// After a rejection, try again one character further on. Only for bounded patterns.
     retry: bool,
+    /// The match must not be the tail of a longer word.
+    token: bool,
 }
 
 fn any(_: &str, _: &Captures, start: usize, end: usize) -> Option<usize> {
@@ -51,7 +53,7 @@ fn any(_: &str, _: &Captures, start: usize, end: usize) -> Option<usize> {
 
 fn rule(id: &'static str, name: &'static str, level: Level, anchors: &'static [&'static str], pattern: &str) -> Rule {
     let regex = Regex::new(pattern).expect("built-in pattern");
-    Rule { id, name, level, anchors, regex, group: 0, accept: any, retry: false }
+    Rule { id, name, level, anchors, regex, group: 0, accept: any, retry: false, token: false }
 }
 
 impl Rule {
@@ -61,6 +63,10 @@ impl Rule {
     }
     fn accept(mut self, accept: Accept) -> Rule {
         self.accept = accept;
+        self
+    }
+    fn token(mut self) -> Rule {
+        self.token = true;
         self
     }
     fn retry(mut self) -> Rule {
@@ -79,6 +85,51 @@ fn next(text: &str, at: usize) -> Option<char> {
 
 fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
+}
+
+/// True if a token may begin at `at`. A letter that only ends an escape sequence or a
+/// terminal colour code does not count, as in "line\nAKIA..." inside JSON text.
+fn starts_token(text: &str, at: usize) -> bool {
+    let Some(last) = prev(text, at) else { return true };
+    if !is_word(last) {
+        return true;
+    }
+    let before = &text.as_bytes()[..at];
+    let n = before.len();
+    let hex = |from: usize| before[from..].iter().all(u8::is_ascii_hexdigit);
+    // \n \t ..., \uXXXX, \xHH and URL encoding such as %3D.
+    if (n >= 2 && before[n - 2] == b'\\' && b"ntrfbv".contains(&before[n - 1]))
+        || (n >= 6 && &before[n - 6..n - 4] == b"\\u" && hex(n - 4))
+        || (n >= 4 && &before[n - 4..n - 2] == b"\\x" && hex(n - 2))
+        || (n >= 3 && before[n - 3] == b'%' && hex(n - 2))
+    {
+        return true;
+    }
+    // Terminal colour: ESC [ 3 2 m, raw or written out.
+    if !before[n - 1].is_ascii_alphabetic() {
+        return false;
+    }
+    let mut i = n - 1;
+    while i > 0 && (before[i - 1].is_ascii_digit() || before[i - 1] == b';') {
+        i -= 1;
+    }
+    if i == 0 || before[i - 1] != b'[' {
+        return false;
+    }
+    let head = &before[..i - 1];
+    [&b"\x1b"[..], b"\\u001b", b"\\x1b", b"\\033", b"\\e"].iter().any(|escape| head.ends_with(escape))
+}
+
+/// True if a valid card number ends at the end of `text`.
+fn ends_with_card(text: &str) -> bool {
+    let mut from = text.len().saturating_sub(23);
+    while !text.is_char_boundary(from) {
+        from += 1;
+    }
+    let tail = &text[from..];
+    tail.char_indices()
+        .filter(|(i, c)| c.is_ascii_digit() && starts_token(text, from + i))
+        .any(|(i, _)| tail[i..].chars().all(|c| c.is_ascii_digit() || c == ' ' || c == '-') && is_card_number(&tail[i..]))
 }
 
 /// True if a number ending at `end` continues, as in "1-2", "1x" or "1.5".
@@ -101,21 +152,21 @@ fn rules() -> &'static [Rule] {
             rule("jwt", "JWT / identity token", High, &["eyJ"],
                 r"eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"),
             rule("apple-token", "Apple access or refresh token", High, &[],
-                r"(?-u:\b)[ar][0-9a-f]{20,}\.[0-9]+\.[a-z]+\.[A-Za-z0-9_-]{10,}"),
-            rule("apple-user-id", "Apple user ID", High, &[], r"(?-u:\b)[0-9]{6}\.[0-9a-f]{32}\.[0-9]{4}(?-u:\b)"),
-            rule("aws-access-key", "AWS access key", High, &["AKIA", "ASIA"], r"(?-u:\b)(?:AKIA|ASIA)[A-Z0-9]{16}(?-u:\b)"),
+                r"[ar][0-9a-f]{20,}\.[0-9]+\.[a-z]+\.[A-Za-z0-9_-]{10,}").token(),
+            rule("apple-user-id", "Apple user ID", High, &[], r"[0-9]{6}\.[0-9a-f]{32}\.[0-9]{4}(?-u:\b)").token(),
+            rule("aws-access-key", "AWS access key", High, &["AKIA", "ASIA"], r"(?:AKIA|ASIA)[A-Z0-9]{16}(?-u:\b)").token(),
             rule("github-token", "GitHub token", High, &["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"],
-                r"(?-u:\b)(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})"),
-            rule("gitlab-token", "GitLab token", High, &["glpat-"], r"(?-u:\b)glpat-[A-Za-z0-9_-]{20,}"),
+                r"(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})").token(),
+            rule("gitlab-token", "GitLab token", High, &["glpat-"], r"glpat-[A-Za-z0-9_-]{20,}").token(),
             rule("slack-token", "Slack token or webhook", High, &["xox", "hooks.slack.com"],
-                r"(?-u:\b)xox[abposr]-[A-Za-z0-9-]{10,}|hooks\.slack\.com/services/T[A-Z0-9]+/B[A-Z0-9]+/[A-Za-z0-9]{20,}"),
+                r"xox[abposr]-[A-Za-z0-9-]{10,}|hooks\.slack\.com/services/T[A-Z0-9]+/B[A-Z0-9]+/[A-Za-z0-9]{20,}").token(),
             rule("stripe-key", "Stripe key", High, &["sk_", "rk_", "whsec_"],
-                r"(?-u:\b)(?:(?:sk|rk)_(?:live|test)_|whsec_)[A-Za-z0-9]{16,}"),
-            rule("anthropic-key", "Anthropic key", High, &["sk-ant-"], r"(?-u:\b)sk-ant-[A-Za-z0-9_-]{20,}"),
+                r"(?:(?:sk|rk)_(?:live|test)_|whsec_)[A-Za-z0-9]{16,}").token(),
+            rule("anthropic-key", "Anthropic key", High, &["sk-ant-"], r"sk-ant-[A-Za-z0-9_-]{20,}").token(),
             rule("openai-key", "OpenAI key", High, &["sk-"],
-                r"(?-u:\b)sk-(?:(?:proj|svcacct|admin)-[A-Za-z0-9_-]{30,}|[A-Za-z0-9]{32,})"),
+                r"sk-(?:(?:proj|svcacct|admin)-[A-Za-z0-9_-]{30,}|[A-Za-z0-9]{32,})").token(),
             rule("google-key", "Google key or token", High, &["AIza", "ya29.", "GOCSPX-"],
-                r"(?-u:\b)AIza[0-9A-Za-z_-]{35}|(?-u:\b)ya29\.[0-9A-Za-z_-]{30,}|(?-u:\b)GOCSPX-[A-Za-z0-9_-]{20,}"),
+                r"AIza[0-9A-Za-z_-]{35}|ya29\.[0-9A-Za-z_-]{30,}|GOCSPX-[A-Za-z0-9_-]{20,}").token(),
             rule("url-password", "URL with a password", High, &["://"],
                 r#"[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@'"]*:([^/\s@'"]+)@"#)
                 .group(1)
@@ -124,9 +175,11 @@ fn rules() -> &'static [Rule] {
                 .accept(|text, _, start, end| {
                     let mut before = text[..start].chars().rev();
                     let glued = match before.next() {
-                        Some(c) if is_word(c) || c == '.' => true,
-                        Some(' ' | '-') => before.next().is_some_and(|c| c.is_ascii_digit()),
-                        _ => false,
+                        Some('.') => true,
+                        Some(' ' | '-') => {
+                            before.next().is_some_and(|c| c.is_ascii_digit()) && !ends_with_card(&text[..start - 1])
+                        }
+                        _ => !starts_token(text, start),
                     };
                     if glued {
                         return None;
@@ -138,8 +191,8 @@ fn rules() -> &'static [Rule] {
                         .map(|end| end - start)
                 })
                 .retry(),
-            rule("iban", "IBAN", High, &[], r"(?-u:\b)[A-Z]{2}[0-9]{2}(?: ?[A-Z0-9]){11,30}")
-                .accept(|text, _, start, end| iban_length(&text[start..end]))
+            rule("iban", "IBAN", High, &[], r"[A-Z]{2}[0-9]{2}(?: ?[A-Z0-9]){11,30}")
+                .accept(|text, _, start, end| iban_length(&text[start..end]).filter(|_| starts_token(text, start)))
                 .retry(),
             rule("assignment", "password or secret assignment", Medium, &[],
                 r#"(?i)(?:password|passwd|pwd|secret|token|api[_-]?key)["']?[ \t]*(?::=|=>|[:=])[ \t]*(["']?)([^\s"',;]{6,})"#)
@@ -150,7 +203,7 @@ fn rules() -> &'static [Rule] {
                     let code = m[1].is_empty() && value.chars().all(|c| c.is_ascii_alphabetic() || "_.[]?!|&<>-".contains(c));
                     (!code && !is_placeholder(value)).then_some(end - start)
                 }),
-            rule("aws-secret-key", "AWS secret key", Medium, &[],
+            rule("aws-secret-key", "AWS secret key", High, &[],
                 r"(?i:aws_?secret_?(?:access_?)?key|secretaccesskey)[^A-Za-z0-9/+]{1,10}([A-Za-z0-9/+]{40})")
                 .group(1)
                 .accept(|text, _, start, end| {
@@ -167,14 +220,14 @@ fn rules() -> &'static [Rule] {
             rule("phone", "phone number", Medium, &["+", "01", "("],
                 r"\+[1-9][0-9]*(?:[ ./()-]{1,2}[0-9]+){0,6}|01[5-7][0-9][ /-]?[0-9]{3,4}[ -]?[0-9]{3,5}|\([0-9]{3}\) ?[0-9]{3}-[0-9]{4}")
                 .accept(|text, _, start, end| {
-                    let glued = prev(text, start).is_some_and(|c| is_word(c) || "+.-".contains(c));
+                    let glued = !starts_token(text, start) || prev(text, start).is_some_and(|c| "+.-".contains(c));
                     let tail = next(text, end).is_some_and(|c| is_word(c) || c == '-');
                     let digits = text[start..end].chars().filter(char::is_ascii_digit).count();
                     (!glued && !tail && (9..=15).contains(&digits)).then_some(end - start)
                 }),
             rule("german-tax-id", "German tax ID", Medium, &[], r"[1-9][0-9] ?[0-9]{3} ?[0-9]{3} ?[0-9]{3}")
                 .accept(|text, _, start, end| {
-                    let glued = prev(text, start).is_some_and(|c| is_word(c) || "+.-".contains(c));
+                    let glued = !starts_token(text, start) || prev(text, start).is_some_and(|c| "+.-".contains(c));
                     (!glued && !number_continues(text, end) && is_german_tax_id(&text[start..end])).then_some(end - start)
                 })
                 .retry(),
@@ -305,12 +358,19 @@ pub fn scan(text: &str, allow: &Allowlist) -> Vec<Finding> {
             let Some(m) = rule.regex.captures_at(text, at) else { break };
             let whole = m.get(0).expect("match");
             let part = m.get(rule.group).unwrap_or(whole);
-            let length = (rule.accept)(text, &m, part.start(), part.end());
+            let length = if rule.token && !starts_token(text, part.start()) {
+                None
+            } else {
+                (rule.accept)(text, &m, part.start(), part.end())
+            };
             let found = length.filter(|len| !allow.contains(&text[part.start()..part.start() + len], rule.id));
             if let Some(len) = found {
                 all.push(Finding { rule: rule.id, name: rule.name, level: rule.level, start: part.start(), end: part.start() + len });
             }
-            at = if length.is_none() && rule.retry {
+            at = if let (Some(len), true) = (length, rule.retry) {
+                // A second card or IBAN may start inside what the pattern over-matched.
+                part.start() + len
+            } else if length.is_none() && rule.retry {
                 whole.start() + next(text, whole.start()).map_or(1, char::len_utf8)
             } else if whole.end() > at {
                 whole.end()

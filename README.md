@@ -13,7 +13,7 @@ Pick one:
 curl -fsSL https://raw.githubusercontent.com/SagarMarthandan/Clipboard-Guard/main/install.sh | sh
 
 # Cargo
-cargo install --git https://github.com/SagarMarthandan/Clipboard-Guard
+cargo install --locked --git https://github.com/SagarMarthandan/Clipboard-Guard
 
 # Homebrew (builds from source)
 brew tap SagarMarthandan/clipboard-guard https://github.com/SagarMarthandan/Clipboard-Guard
@@ -28,7 +28,7 @@ clipboard-guard install claude pi  # or only what you name
 clipboard-guard status
 ```
 
-It backs up any settings file before changing it.
+It backs up any settings file before changing it (`*.bak-clipboard-guard-*`, readable only by you). Those copies can contain tokens from your settings, so delete them once you are happy.
 
 > **Run `clipboard-guard uninstall` before removing the program.** The Claude Code hooks block your prompt if the program is missing.
 
@@ -37,7 +37,7 @@ It backs up any settings file before changing it.
 | Harness | Your prompt | Tool output | `@file` | Notes |
 |---|---|---|---|---|
 | Claude Code (2.1.299+) | Blocked | Redacted | Turned into a tool read, then redacted | **Output of a failed command reaches the model;** you get a warning |
-| Codex | Blocked | Redacted | Read by a tool, then redacted | Trust the hooks once with `/hooks`, or they do not run |
+| Codex | Blocked | Redacted | Read by a tool, then redacted | Trust the hooks once with `/hooks`, or they do not run. It continues if a hook fails |
 | pi | Blocked | Redacted | Redacted | |
 | omp | Blocked | Redacted | Redacted | With `omp -p` the prompt is redacted, not blocked |
 | Hermes *(experimental)* | **Not covered** in the terminal; skipped on messaging platforms | Redacted | Not tested | Run `hermes plugins enable clipboard-guard` |
@@ -51,14 +51,60 @@ In Claude Code, Codex and the others, a secret you type can still be saved in lo
 
 | Level | Examples | Behaviour |
 |---|---|---|
-| High | Private keys, JWTs, AWS / GitHub / GitLab / Slack / Stripe / OpenAI / Anthropic / Google / Apple tokens, URLs with passwords, card numbers, IBANs, password-manager items | Blocked or redacted; clipboard warns on copy and on switching apps |
-| Medium | `password=` assignments, AWS secret keys, password hashes, emails, phone numbers, German tax IDs | Never blocked; you get a warning |
+| High | Private keys, JWTs, AWS / GitHub / GitLab / Slack / Stripe / OpenAI / Anthropic / Google / Apple tokens and keys, URLs with passwords, card numbers, IBANs, password-manager items | Blocked or redacted; clipboard warns on copy and on switching apps |
+| Medium | `password=` assignments, password hashes, emails, phone numbers, German tax IDs | Never blocked or redacted. You are warned about your own prompts and the clipboard, not about tool output |
 
 ## Clipboard warning (macOS)
 
 `clipboard-guard install watcher` starts it at login. A small panel appears when you copy something high-level, and again when you switch to a terminal, VS Code, Cursor, Zed, Claude or Codex. The list is in `src/watch.rs`.
 
 Linux has no clipboard warning yet.
+
+## Resource use
+
+Measured on macOS 27, Apple silicon.
+
+| | |
+|---|---|
+| Clipboard watcher memory | About 9 MB after starting and 17 MB after showing warnings (20 MB peak), as shown in Activity Monitor |
+| Clipboard watcher CPU | 0% when idle; about 1 second of CPU time per hour |
+| One harness check | About 11 MB for about 10 ms, then the process exits |
+| Scanning 1 MB of text | About 15 ms |
+| Program on disk | About 1.8 MB |
+
+The watcher checks every 0.4 seconds whether the clipboard changed, and reads it only when it did. `ps` shows a larger number (about 70 MB) because it counts system libraries shared with other apps.
+
+## Security
+
+A tool that reads your clipboard in the background should be easy to check.
+
+| Claim | How to check it |
+|---|---|
+| No network access. The program opens no sockets and contains no networking code | `lsof -a -p "$(pgrep -f 'clipboard-guard watch')" -i` prints nothing |
+| Starts one other program only: `/bin/launchctl`, to install or remove the watcher | Search `src/` for `Command::new` |
+| Runs as your user. No administrator rights, no Accessibility permission | `src/install.rs` |
+| Clipboard text is never saved or logged. Stored: alert counts, the pause time, an empty marker file, and salted hashes of values you allow | Look in `~/.config/clipboard-guard` and `~/Library/Logs/clipboard-guard.log` |
+| Small dependency set, locked to exact versions | `Cargo.toml`, `Cargo.lock` |
+
+The panel shows the first four and last two characters of most findings, so you can tell which one it is. Passwords and private keys show nothing.
+
+**Reviews so far.** The code was reviewed with Claude Code's `/security-review` and a second adversarial audit, also by Claude. The audit found no backdoor or network code, and it found ways a secret could slip past redaction, which have been fixed and are covered by tests. The locked dependencies had no known advisories in the [OSV database](https://osv.dev) at the time. **No independent human audit has been done.**
+
+**What it does not protect against**
+
+- Software already running as you can change its settings, pause it, or replace the program.
+- A model or a person who deliberately disguises a secret (encoded, split up, spaced out) will get it through.
+- In Claude Code, the output of a failed command cannot be redacted. You get a warning.
+- Codex and DeepSeek Harness carry on if a hook crashes or times out, and so does Claude Code for tool output.
+- The allowlist hashes are not strong protection for a phone number if someone can read your files.
+
+**Downloads.** The install script checks a checksum that comes from the same release, which catches a damaged download but not a compromised account. To avoid trusting prebuilt files, build from source with `cargo install`. Releases after v0.1.0 also carry a signed build record:
+
+```sh
+gh attestation verify clipboard-guard-<target>.tar.gz --repo SagarMarthandan/Clipboard-Guard
+```
+
+Found a problem? Please open an issue, without real secrets in it.
 
 ## Commands
 
@@ -76,7 +122,7 @@ Linux has no clipboard warning yet.
 - It will not catch everything, especially names, addresses and secrets with no recognisable format.
 - The clipboard warning cannot stop a paste, and a very fast paste can beat it.
 - Only the first 1 MB of the clipboard is scanned; you are told when it is larger.
-- Images, screenshots and copied files are not scanned.
+- Images, screenshots and copied files are not scanned, and only the plain-text form of the clipboard is read.
 
 ## Development
 

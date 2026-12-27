@@ -1,7 +1,8 @@
 //! Writes and removes each harness's configuration. Existing files are backed up first.
 use crate::state::{directory, home, now};
 use serde_json::{json, Map, Value};
-use std::io;
+use std::io::{self, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 const HARNESSES: [&str; 6] = ["claude", "codex", "pi", "omp", "hermes", "deepseek"];
@@ -48,9 +49,18 @@ fn shell_quote(path: &str) -> String {
 
 fn backup(path: &Path) -> io::Result<()> {
     if path.exists() {
-        let mut copy = path.as_os_str().to_owned();
-        copy.push(format!(".bak-clipboard-guard-{}", now() as u64));
-        std::fs::copy(path, copy)?;
+        let data = std::fs::read(path)?;
+        let stamp = now() as u64;
+        // Settings can hold tokens: owner-only, and never overwrite an earlier backup.
+        for n in 0.. {
+            let mut copy = path.as_os_str().to_owned();
+            copy.push(format!(".bak-clipboard-guard-{stamp}-{n}"));
+            match std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(copy) {
+                Ok(mut file) => return file.write_all(&data),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e),
+            }
+        }
     }
     Ok(())
 }
@@ -71,17 +81,41 @@ fn save_json(path: &Path, before: &Value, after: &Value) -> io::Result<()> {
     }
     backup(path)?;
     std::fs::create_dir_all(path.parent().expect("parent"))?;
-    // Writing through the existing path keeps symlinked dotfiles and permissions.
-    std::fs::write(path, serde_json::to_string_pretty(after)? + "\n")
+    write_atomic(path, &(serde_json::to_string_pretty(after)? + "\n"))
+}
+
+/// Replaces a file in one step, keeping symlinked dotfiles and permissions.
+fn write_atomic(path: &Path, content: &str) -> io::Result<()> {
+    let target = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let mode = std::fs::metadata(&target).map_or(0o600, |m| m.permissions().mode());
+    let mut name = target.as_os_str().to_owned();
+    name.push(format!(".clipboard-guard-{}", std::process::id()));
+    let temporary = PathBuf::from(name);
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(&temporary)
+        .and_then(|mut file| file.write_all(content.as_bytes()))
+        .and_then(|()| std::fs::rename(&temporary, &target));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    written
+}
+
+/// Our own commands look like `'/path/clipboard-guard' hook claude`.
+fn is_ours(command: &str) -> bool {
+    command.contains("clipboard-guard' hook ")
 }
 
 /// Removes our entries from a `hooks` object, leaving everyone else's alone.
 fn strip(hooks: &mut Map<String, Value>) {
     for groups in hooks.values_mut().filter_map(Value::as_array_mut) {
-        groups.retain_mut(|group| match group["hooks"].as_array_mut() {
+        groups.retain_mut(|group| match group.get_mut("hooks").and_then(Value::as_array_mut) {
             Some(list) => {
                 let before = list.len();
-                list.retain(|h| !h["command"].as_str().is_some_and(|c| c.contains(TAG)));
+                list.retain(|h| !h["command"].as_str().is_some_and(is_ours));
                 !(list.is_empty() && before > 0)
             }
             None => true,
@@ -94,7 +128,7 @@ fn strip(hooks: &mut Map<String, Value>) {
 type Events = &'static [(&'static str, Option<&'static str>, bool)];
 const CLAUDE_EVENTS: Events = &[
     ("UserPromptSubmit", None, true),
-    ("PreToolUse", Some("Write|Edit|MultiEdit"), true),
+    ("PreToolUse", Some("Write|Edit|MultiEdit|NotebookEdit"), true),
     ("PostToolUse", Some("*"), false),
     ("PostToolUseFailure", Some("*"), false),
 ];
@@ -143,7 +177,7 @@ fn claude(install: bool) -> io::Result<String> {
             }
         }
     } else if ours.exists() {
-        if let Some(env) = after["env"].as_object_mut() {
+        if let Some(env) = after.get_mut("env").and_then(Value::as_object_mut) {
             env.remove("CLAUDE_CODE_DISABLE_FILE_MENTIONS");
             if env.is_empty() {
                 after.as_object_mut().expect("object").remove("env");
@@ -353,6 +387,14 @@ mod tests {
         edit_hooks(&mut root, CLAUDE_EVENTS, Some("'/bin/clipboard-guard' hook claude")).unwrap();
         assert_eq!(root, once);
         assert_eq!(root["hooks"]["PreToolUse"].as_array().unwrap().len(), 2);
+        edit_hooks(&mut root, CLAUDE_EVENTS, None).unwrap();
+        assert_eq!(root, original);
+    }
+
+    #[test]
+    fn other_entries_survive_untouched() {
+        let original = json!({"hooks": {"Stop": [{"matcher": "x"}, "odd", {"hooks": [{"command": "/x/clipboard-guard/mine.sh"}]}]}});
+        let mut root = original.clone();
         edit_hooks(&mut root, CLAUDE_EVENTS, None).unwrap();
         assert_eq!(root, original);
     }

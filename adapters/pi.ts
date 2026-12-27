@@ -1,7 +1,8 @@
 // clipboard-guard extension for pi and omp. Written by `clipboard-guard install`; edits are overwritten.
 import { execFile } from "node:child_process";
 
-const BINARY = process.env.CLIPBOARD_GUARD_BIN ?? "__CLIPBOARD_GUARD_BIN__";
+// Fixed at install time: an environment variable must not be able to swap the scanner.
+const BINARY = "__CLIPBOARD_GUARD_BIN__";
 const MARKER = /\[REDACTED by clipboard-guard: [A-Za-z][^\]$\n]*\]/;
 const UNSCANNED = "[withheld: clipboard-guard could not scan this]";
 
@@ -83,7 +84,7 @@ export default function (pi: any) {
     if (event.parentToolCallId) return;
     const original = { content: event.content, details: event.details, structuredContent: event.structuredContent };
     const result = await scan(original);
-    if (!result) return { content: [{ type: "text", text: UNSCANNED }], details: undefined, isError: true };
+    if (!result) return { content: [{ type: "text", text: UNSCANNED }], details: {}, structuredContent: null, isError: true };
     if (!result.high.length) return;
     notify(ctx, `Redacted from ${event.toolName} result: ${result.high.join(", ")}`, "warning");
     return result.value;

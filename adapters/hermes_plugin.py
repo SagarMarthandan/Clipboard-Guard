@@ -1,10 +1,10 @@
 """clipboard-guard plugin for Hermes (experimental). Written by `clipboard-guard install`."""
 
 import json
-import os
 import subprocess
 
-BINARY = os.environ.get("CLIPBOARD_GUARD_BIN", "__CLIPBOARD_GUARD_BIN__")
+# Fixed at install time: an environment variable must not be able to swap the scanner.
+BINARY = "__CLIPBOARD_GUARD_BIN__"
 UNSCANNED = "[withheld: clipboard-guard could not scan this]"
 MARKER = "[REDACTED by clipboard-guard: "
 
@@ -19,12 +19,22 @@ def _scan(value):
 
 
 def _redact_result(result=None, **_):
-    if not isinstance(result, str):
+    if result is None:
         return None
-    scanned = _scan(result)
+    value = result
+    if isinstance(result, str):
+        # Scan JSON as data, so that escapes are decoded first.
+        try:
+            value = json.loads(result)
+        except ValueError:
+            pass
+    scanned = _scan(value)
     if scanned is None:
         return UNSCANNED
-    return scanned["value"] if scanned["high"] else None
+    if not scanned["high"]:
+        return None
+    out = scanned["value"]
+    return out if isinstance(out, str) else json.dumps(out)
 
 
 def _guard_writes(tool_name="", args=None, **_):

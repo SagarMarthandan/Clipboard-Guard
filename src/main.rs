@@ -1,5 +1,6 @@
 mod hook;
 mod install;
+mod parse;
 mod redact;
 mod rules;
 mod state;
@@ -42,8 +43,26 @@ fn emit(value: &Value) {
     }
 }
 
-fn json_stdin() -> Value {
-    serde_json::from_slice(&stdin()).unwrap_or_else(|_| fail("expected JSON on stdin"))
+/// Room for deeply nested JSON, which is handled recursively.
+fn on_big_stack(work: impl FnOnce() + Send + 'static) {
+    let worker = std::thread::Builder::new().stack_size(64 << 20).spawn(work);
+    if !worker.is_ok_and(|w| w.join().is_ok()) {
+        fail("clipboard-guard could not scan this");
+    }
+}
+
+fn run_hook(dialect: hook::Dialect) {
+    let input = stdin();
+    match parse::json(&input) {
+        Some(value) => {
+            if let Some(reply) = hook::reply(&value, dialect, &state::Allowlist::load()) {
+                emit(&reply);
+            }
+        }
+        // The tool has already run, so failing quietly would show its output to the model.
+        None if hook::is_tool_result(&input) => emit(&hook::unscanned_result(dialect)),
+        None => fail("clipboard-guard could not read the hook input"),
+    }
 }
 
 fn read_hidden(prompt: &str) -> String {
@@ -69,6 +88,11 @@ fn read_hidden(prompt: &str) -> String {
 }
 
 fn main() {
+    // A panic message can quote the text being scanned, and the watcher's output goes to a log.
+    std::panic::set_hook(Box::new(|info| {
+        let place = info.location().map(|l| format!(" at {}:{}", l.file(), l.line())).unwrap_or_default();
+        eprintln!("clipboard-guard: internal error{place}");
+    }));
     let args: Vec<String> = std::env::args().skip(1).collect();
     let rest: Vec<&str> = args.iter().skip(1).map(String::as_str).collect();
     let allow = state::Allowlist::load;
@@ -85,21 +109,19 @@ fn main() {
                 .collect();
             emit(&Value::Array(findings));
         }
-        Some("redact") => {
-            let mut value = json_stdin();
+        Some("redact") => on_big_stack(|| {
+            let Some(mut value) = parse::json(&stdin()) else { fail("expected JSON on stdin") };
             let mut found = redact::Found::default();
-            redact::value(&mut value, &allow(), &mut found);
+            redact::value(&mut value, &state::Allowlist::load(), &mut found);
             emit(&json!({"value": value, "high": found.high, "medium": found.medium}));
-        }
+        }),
         Some("hook") => {
             let dialect = match rest.first() {
                 Some(&"claude") => hook::Dialect::Claude,
                 Some(&("codex" | "deepseek")) => hook::Dialect::Feedback,
                 _ => fail(USAGE),
             };
-            if let Some(reply) = hook::reply(&json_stdin(), dialect, &allow()) {
-                emit(&reply);
-            }
+            on_big_stack(move || run_hook(dialect));
         }
         Some("install") => install::run(&rest, true),
         Some("uninstall") => install::run(&rest, false),
