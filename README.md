@@ -98,7 +98,9 @@ The panel shows the first four and last two characters of most findings, so you 
 - Codex and DeepSeek Harness carry on if a hook crashes or times out, and so does Claude Code for tool output.
 - The allowlist hashes are not strong protection for a phone number if someone can read your files.
 
-**Downloads.** The install script checks a checksum that comes from the same release, which catches a damaged download but not a compromised account. To avoid trusting prebuilt files, build from source with `cargo install`. Releases after v0.1.0 also carry a signed build record:
+**Downloads.** The `v0.1.0` binaries, which the install script downloads until a newer release exists, were built before the fixes above. Build from source with `cargo install` to get them.
+
+The install script checks a checksum that comes from the same release, which catches a damaged download but not a compromised account. To avoid trusting prebuilt files, build from source. Releases after v0.1.0 also carry a signed build record:
 
 ```sh
 gh attestation verify clipboard-guard-<target>.tar.gz --repo SagarMarthandan/Clipboard-Guard
