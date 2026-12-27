@@ -123,8 +123,7 @@ pub fn download(version: &str) -> Result<PathBuf, String> {
 
 /// True if the program on disk is no longer this version, for example after `brew upgrade`.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub fn replaced_on_disk() -> bool {
-    let Ok(exe) = std::env::current_exe() else { return false };
+pub fn replaced_on_disk(exe: &Path) -> bool {
     let version = exe.to_str().map(|path| run(&[path], &["--version"]));
     // A missing file is not a reason to quit: there would be nothing to start again.
     matches!(version, Some(Ok(v)) if v.trim() != format!("clipboard-guard {CURRENT}"))

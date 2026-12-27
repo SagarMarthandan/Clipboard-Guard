@@ -145,6 +145,7 @@ pub fn run() -> Result<(), String> {
     let tray = Tray { commands, harnesses: harnesses(), note, offer: None, daily: update_checks_enabled(), busy: false };
     // At login the panel may not be ready yet.
     let handle = tray.assume_sni_available(true).spawn().map_err(|e| format!("could not start the tray icon: {e}"))?;
+    // Read once: after a replacement Linux reports this as "path (deleted)".
     let exe = std::env::current_exe().map_err(failed)?;
     let mut next_check = Instant::now() + Duration::from_secs(30);
     loop {
@@ -191,7 +192,7 @@ pub fn run() -> Result<(), String> {
         }
         if Instant::now() >= next_check {
             next_check = Instant::now() + DAY;
-            if update::replaced_on_disk() {
+            if update::replaced_on_disk(&exe) {
                 handle.shutdown().wait();
                 return Err(restart(&exe, ""));
             }

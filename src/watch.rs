@@ -278,6 +278,7 @@ define_class!(
             let (version, sender) = {
                 let mut state = self.ivars().borrow_mut();
                 let Some(version) = state.offer.take() else { return };
+                state.asked = false;
                 let Some((sender, _)) = state.updates.as_ref() else { return };
                 let sender = sender.clone();
                 state.installing = true;
@@ -365,7 +366,8 @@ impl Watcher {
             if let Some(sender) = sender {
                 // Off the main thread, so a slow network never delays a warning.
                 std::thread::spawn(move || {
-                    let result = if update::replaced_on_disk() {
+                    let replaced = std::env::current_exe().is_ok_and(|exe| update::replaced_on_disk(&exe));
+                    let result = if replaced {
                         Update::Stale
                     } else if update_checks_enabled() {
                         update::available().map_or(Update::CheckFailed, Update::Available)
@@ -379,7 +381,10 @@ impl Watcher {
         if let Some(message) = message {
             let mut state = self.ivars().borrow_mut();
             match message {
-                Update::Available(version) => state.offer = version,
+                Update::Available(version) => {
+                    state.offer = version;
+                    state.asked = false;
+                }
                 Update::CheckFailed => state.next_check = now() + 3600.0,
                 Update::Checked(Ok(Some(version))) => {
                     state.offer = Some(version);

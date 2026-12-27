@@ -67,8 +67,6 @@ fn add(menu: &NSMenu, watcher: &Watcher, title: &str, action: Option<Sel>) -> Re
 fn submenu(menu: &NSMenu, watcher: &Watcher, title: &str) -> Retained<NSMenu> {
     let inner = NSMenu::new(watcher.mtm());
     add(menu, watcher, title, None).setSubmenu(Some(&inner));
-    // An item with a submenu needs no action to be usable.
-    menu.update();
     inner
 }
 
