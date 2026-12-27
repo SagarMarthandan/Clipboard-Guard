@@ -328,6 +328,10 @@ class Switch(unittest.TestCase):
                 self.assertEqual(bool(self.hook(prompt, home)), on)
                 self.assertEqual(bool(self.hook(result, home)), on)
                 self.assertTrue(self.hook(write, home), "a marker never overwrites a secret")
+                # Older adapters call `redact` without `--switch` and must keep redacting.
+                env = {**os.environ, "CLIPBOARD_GUARD_HOME": home}
+                old = subprocess.run([BINARY, "redact"], input=json.dumps(key).encode(), capture_output=True, check=True, env=env)
+                self.assertTrue(json.loads(old.stdout)["high"])
 
 
 if __name__ == "__main__":

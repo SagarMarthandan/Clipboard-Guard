@@ -13,6 +13,8 @@ Fixes review findings that were meant to be part of 2.1.0 but were left out of i
 - `status` shows when protection is off.
 - Linux: two clicks on the switch while the tray was busy could turn protection off again.
 
+Installed with Homebrew or npm? Run `clipboard-guard install` after upgrading, then restart open sessions, so that pi, omp and Hermes follow the switch.
+
 ## [2.1.0] - 2026-12-27
 
 ### Added
