@@ -48,7 +48,7 @@ clipboard-guard status
 
 It backs up any settings file before changing it (`*.bak-clipboard-guard-*`, readable only by you). Those copies can contain tokens from your settings, so delete them once you are happy.
 
-> **Run `clipboard-guard uninstall` before removing the program.** The Claude Code hooks block your prompt if the program is missing.
+> **Run `clipboard-guard uninstall`, or choose Uninstall… in the menu, before removing the program.** The Claude Code hooks block your prompt if the program is missing.
 
 ## What each harness gets
 
@@ -114,7 +114,7 @@ clipboard-guard update --check  # only look
 clipboard-guard update off      # stop the daily check (`on` resumes)
 ```
 
-An update downloads the release over HTTPS, verifies its checksum, replaces the program in one step and rewrites the hooks and adapters you already have set up. Restart open harness sessions afterwards. If an update changes the Codex hooks, you are told to trust them again with `/hooks`. Homebrew and npm installs are left to those tools, and you are told which command to run. `v0.1.2` is the first version that can update itself.
+An update downloads the release over HTTPS, verifies its checksum, replaces the program in one step (the whole app, if you installed the app) and rewrites the hooks and adapters you already have set up. Restart open harness sessions afterwards. If an update changes the Codex hooks, you are told to trust them again with `/hooks`. Homebrew and npm installs are left to those tools, and you are told which command to run. `v0.1.2` is the first version that can update itself.
 
 ## Resource use
 
@@ -125,8 +125,8 @@ Measured on macOS 27, Apple silicon.
 | Clipboard watcher memory | About 11 MB after starting and about 20 MB after using the menu or showing warnings, as shown in Activity Monitor |
 | Clipboard watcher CPU | 0% when idle; about 1 second of CPU time per hour |
 | One harness check | About 11 MB for about 10 ms, then the process exits |
-| Scanning 1 MB of text | About 15 ms |
-| Program on disk | About 1.9 MB (about 4 MB on Linux, which includes the tray) |
+| Scanning 1 MB of text | About 20 ms |
+| Program on disk | About 2 MB (about 4 MB for the macOS app, which holds both processor types, and about 4 MB on Linux) |
 
 The watcher checks every 0.4 seconds whether the clipboard changed, and reads it only when it did. `ps` shows a larger number (about 70 MB) because it counts system libraries shared with other apps.
 
@@ -138,7 +138,7 @@ A tool that reads your clipboard in the background should be easy to check.
 |---|---|
 | Scanning and harness hooks use no network. The program contains no internet code (the Linux tray talks to your desktop over the local D-Bus); the update check runs `/usr/bin/curl`, only against this repository's releases | `src/update.rs`. Turn it off with `clipboard-guard update off` |
 | The update check sends nothing about you or your clipboard | It requests one GitHub address. GitHub sees your IP address, as for any download |
-| Starts only `launchctl`, `curl`, `tar` and itself | Search `src/` for `Command::new` |
+| Starts only `launchctl`, `curl`, `tar`, itself, and `osascript` for the app's start-up error dialog | Search `src/` for `Command::new` |
 | Runs as your user. No administrator rights, no Accessibility permission | `src/install.rs` |
 | Clipboard text is never saved or logged. Stored: alert counts, the pause time, an empty marker file, the update on/off switch, the tray's process number (Linux), and salted hashes of values you allow | Look in `~/.config/clipboard-guard` and `~/Library/Logs/clipboard-guard.log` |
 | Small dependency set, locked to exact versions (the Linux tray adds a D-Bus library and its dependencies) | `Cargo.toml`, `Cargo.lock` |
@@ -155,6 +155,8 @@ The panel shows the first four and last two characters of most findings, so you 
 - In Claude Code, the output of a failed command cannot be redacted. You get a warning.
 - Codex and DeepSeek Harness carry on if a hook crashes or times out, and so does Claude Code for tool output.
 - The allowlist hashes are not strong protection for a phone number if someone can read your files.
+
+**The macOS app** has an ad-hoc signature and is not notarized, so Apple has not checked it and macOS cannot tell you who built it. Verify the download with `gh attestation verify Clipboard-Guard.dmg --repo SagarMarthandan/Clipboard-Guard`.
 
 **Downloads.** Use `v0.1.2` or later; `v0.1.0` was built before the fixes above.
 
@@ -189,7 +191,9 @@ Found a problem? Please open an issue, without real secrets in it.
 
 ```sh
 cargo build --release
+# macOS app and .dmg: packaging/macos-app.sh <version> <arm64 binary> <x86_64 binary> <out dir>
 cargo test --release
+python3 tests/corpus.py
 python3 tests/test_scan.py
 node tests/test_adapters.mjs
 ```

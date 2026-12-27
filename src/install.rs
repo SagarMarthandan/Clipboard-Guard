@@ -320,7 +320,7 @@ fn menu_entry(program: Option<&str>) -> io::Result<()> {
     let entry = program.map(|program| {
         format!(
             "[Desktop Entry]\nType=Application\nName=Clipboard Guard\nComment=Keeps secrets out of AI coding tools\n\
-             Exec={} watch\nIcon=clipboard-guard\nCategories=Utility;Security;\nTerminal=false\n",
+             Exec={} watch\nIcon=clipboard-guard\nCategories=Utility;\nTerminal=false\n",
             exec_quote(program)
         )
     });
