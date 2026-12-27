@@ -183,9 +183,12 @@ fn claude(install: bool) -> io::Result<String> {
                 after.as_object_mut().expect("object").remove("env");
             }
         }
-        std::fs::remove_file(&ours)?;
     }
     save_json(&path, &before, &after)?;
+    // Only after a successful save, so that a failed uninstall can be retried.
+    if !install && ours.exists() {
+        std::fs::remove_file(&ours)?;
+    }
     Ok(if install {
         format!("{}\n  Restart open sessions. Needs Claude Code 2.1.299 or later.", path.display())
     } else {

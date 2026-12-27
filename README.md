@@ -51,7 +51,7 @@ In Claude Code, Codex and the others, a secret you type can still be saved in lo
 
 | Level | Examples | Behaviour |
 |---|---|---|
-| High | Private keys, JWTs, AWS / GitHub / GitLab / Slack / Stripe / OpenAI / Anthropic / Google / Apple tokens and keys, URLs with passwords, card numbers, IBANs, password-manager items | Blocked or redacted; clipboard warns on copy and on switching apps |
+| High | Private keys, JWTs, AWS / GitHub / GitLab / Slack / Stripe / OpenAI / Anthropic / Google / Apple tokens and keys, URLs with passwords, card numbers, IBANs; password-manager items (clipboard only) | Blocked or redacted; clipboard warns on copy and on switching apps |
 | Medium | `password=` assignments, password hashes, emails, phone numbers, German tax IDs | Never blocked or redacted. You are warned about your own prompts and the clipboard, not about tool output |
 
 ## Clipboard warning (macOS)
@@ -88,7 +88,7 @@ A tool that reads your clipboard in the background should be easy to check.
 
 The panel shows the first four and last two characters of most findings, so you can tell which one it is. Passwords and private keys show nothing.
 
-**Reviews so far.** The code was reviewed with Claude Code's `/security-review` and a second adversarial audit, also by Claude. The audit found no backdoor or network code, and it found ways a secret could slip past redaction, which have been fixed and are covered by tests. The locked dependencies had no known advisories in the [OSV database](https://osv.dev) at the time. **No independent human audit has been done.**
+**Reviews so far.** The code was reviewed with Claude Code's `/security-review` and a second adversarial audit, also by Claude. The audit found no backdoor or network code, and it found ways a secret could slip past redaction. Those found have been fixed and are covered by tests; expect that others remain. The locked dependencies had no known advisories in the [OSV database](https://osv.dev) at the time. **No independent human audit has been done.**
 
 **What it does not protect against**
 
@@ -114,7 +114,7 @@ Found a problem? Please open an issue, without real secrets in it.
 | `clipboard-guard allow` | Stop flagging your own email or phone number (stored as a salted hash) |
 | `clipboard-guard counts` | Clipboard alerts shown, by rule |
 | `clipboard-guard scan < file` | Show what the rules find, without the values |
-| `clipboard-guard uninstall` | Remove all harness settings and the watcher |
+| `clipboard-guard uninstall` | Remove the harness settings and the watcher (for DeepSeek, also remove the snippet you added by hand) |
 
 ## Limits
 

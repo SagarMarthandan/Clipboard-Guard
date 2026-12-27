@@ -83,8 +83,9 @@ fn next(text: &str, at: usize) -> Option<char> {
     text[at..].chars().next()
 }
 
+/// ASCII only: Chinese and Japanese are written without spaces around a key.
 fn is_word(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
+    c.is_ascii_alphanumeric() || c == '_'
 }
 
 /// True if a token may begin at `at`. A letter that only ends an escape sequence or a
@@ -175,19 +176,32 @@ fn rules() -> &'static [Rule] {
                 .accept(|text, _, start, end| {
                     let mut before = text[..start].chars().rev();
                     let glued = match before.next() {
-                        Some('.') => true,
+                        Some('.') => before.next().is_some_and(|c| c.is_ascii_digit()),
+                        // Four or more digits before it, or digits ending a code such as "DE89",
+                        // mean we are inside a longer grouped number.
                         Some(' ' | '-') => {
-                            before.next().is_some_and(|c| c.is_ascii_digit()) && !ends_with_card(&text[..start - 1])
+                            let mut before = before.peekable();
+                            let mut digits = 0;
+                            while before.next_if(char::is_ascii_digit).is_some() {
+                                digits += 1;
+                            }
+                            (digits >= 4 || (digits > 0 && before.peek().is_some_and(char::is_ascii_alphabetic)))
+                                && !ends_with_card(&text[..start - 1])
                         }
                         _ => !starts_token(text, start),
                     };
                     if glued {
                         return None;
                     }
-                    // The match may have run on into the next number, so also try ending before each space.
+                    // The match may have run on into the next number, so also try shorter endings:
+                    // before a space, or before a hyphen when the number itself is unbroken.
                     std::iter::once(end)
-                        .chain(text[start..end].rmatch_indices(' ').map(|(i, _)| start + i))
-                        .find(|&end| !number_continues(text, end) && is_card_number(&text[start..end]))
+                        .chain(text[start..end].rmatch_indices([' ', '-']).map(|(i, _)| start + i))
+                        .find(|&end| {
+                            let number = &text[start..end];
+                            let hyphen = text[end..].starts_with('-') && number.bytes().all(|b| b.is_ascii_digit());
+                            (hyphen || !number_continues(text, end)) && is_card_number(number)
+                        })
                         .map(|end| end - start)
                 })
                 .retry(),
@@ -251,7 +265,10 @@ fn is_placeholder(value: &str) -> bool {
 /// A password inside a URL is rarely code, so only exact placeholders are skipped.
 fn is_url_placeholder(value: &str) -> bool {
     let v = value.to_lowercase();
-    v.starts_with(['$', '<', '{', '%', '*']) || distinct(&v) <= 2 || v.contains("redacted")
+    let wrapped = |open: &str, close: char| v.starts_with(open) && v.ends_with(close);
+    // ${NAME}, $NAME, <name>, {{name}} and %s. A real password may start with any of these characters.
+    let variable = value.strip_prefix('$').is_some_and(|n| n.bytes().all(|b| b.is_ascii_uppercase() || b == b'_'));
+    wrapped("${", '}') || wrapped("<", '>') || wrapped("{", '}') || variable || v == "%s" || distinct(&v) <= 2 || v.contains("redacted")
         || ["password", "changeme", "secret", "example", "dummy"].contains(&v.as_str())
 }
 

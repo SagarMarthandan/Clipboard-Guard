@@ -41,13 +41,15 @@ pub fn text(input: &str, allow: &Allowlist, found: &mut Found) -> String {
     out
 }
 
-/// Long base64, such as an image. Scanning it would corrupt it on a chance match.
+/// One long unbroken run of base64, such as an image. Scanning it would corrupt it on a
+/// chance match. Anything with line breaks is scanned, so lists of values are not skipped.
 fn is_binary(s: &str) -> bool {
-    let body = match s.strip_prefix("data:") {
-        Some(url) => url.split_once(";base64,").map_or(s, |(_, body)| body),
-        None => s,
+    let body = match s.strip_prefix("data:").and_then(|url| url.split_once(";base64,")) {
+        // A real media type is short and plain.
+        Some((kind, body)) if kind.len() < 64 && kind.bytes().all(|b| b.is_ascii_alphabetic() || b"/+.-".contains(&b)) => body,
+        _ => s,
     };
-    body.len() >= 256 && body.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/=\r\n".contains(&b))
+    body.len() >= 256 && body.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b))
 }
 
 /// Replaces high findings in every nested key, string and number.

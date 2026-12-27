@@ -21,19 +21,22 @@ def _scan(value):
 def _redact_result(result=None, **_):
     if result is None:
         return None
-    value = result
+    data = result
     if isinstance(result, str):
-        # Scan JSON as data, so that escapes are decoded first.
+        # Also scan JSON as data, so that escapes are decoded.
         try:
-            value = json.loads(result)
-        except ValueError:
+            data = json.loads(result)
+        except (ValueError, RecursionError):
             pass
-    scanned = _scan(value)
+    # The original is scanned too: parsing drops all but the last of a repeated key.
+    scanned = _scan({"original": result, "data": data})
     if scanned is None:
         return UNSCANNED
     if not scanned["high"]:
         return None
-    out = scanned["value"]
+    original, out = scanned["value"]["original"], scanned["value"]["data"]
+    if out == data:
+        out = original
     return out if isinstance(out, str) else json.dumps(out)
 
 

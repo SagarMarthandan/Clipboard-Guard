@@ -1,6 +1,6 @@
 // Builds and publishes the npm packages from release archives: node npm/publish.mjs <version> <dir> [--dry-run]
 import { execFileSync } from "node:child_process";
-import { chmodSync, copyFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -22,6 +22,13 @@ const common = {
 };
 
 function publish(dir) {
+  // A re-run after a partial failure must not stop at what is already there.
+  const { name } = JSON.parse(readFileSync(join(dir, "package.json")));
+  try {
+    if (execFileSync("npm", ["view", `${name}@${version}`, "version"], { stdio: "pipe" }).toString().trim()) return;
+  } catch {
+    // Not published yet.
+  }
   execFileSync("npm", ["publish", "--access", "public", ...(flag ? [flag] : [])], { cwd: dir, stdio: "inherit" });
 }
 

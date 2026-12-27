@@ -193,6 +193,31 @@ class Bypasses(unittest.TestCase):
         iban = j("DE89 3704 0044 ", "0532 0130 00")
         self.assertEqual(len(scan(f"{iban} {iban}")), 2)
 
+    def test_after_non_latin_letters(self):
+        iban = j("DE89370400440532", "013000")
+        for secret in (self.key, self.github, iban, j("4111", "1111" * 3)):
+            for text in ("密钥是" + secret, "é" + secret, secret + "です"):
+                with self.subTest(text=text[:3]):
+                    self.assertTrue(scan(text))
+
+    def test_lists_are_not_mistaken_for_images(self):
+        for item in (j("4111", "1111" * 3), self.key, j("DE89370400440532", "013000")):
+            for newline in ("\n", "\r\n"):
+                listing = newline.join([item] * 20)
+                out = hook("PostToolUse", tool_response={"stdout": listing})
+                self.assertNotIn(item, json.dumps(out))
+
+    def test_cards_in_context(self):
+        card = j("4111", "1111" * 3)
+        for text in ("7 " + card, "No." + card, card + "-123"):
+            with self.subTest(text=text[:4]):
+                self.assertTrue(scan(text))
+
+    def test_url_passwords_starting_with_symbols(self):
+        for password in ("%40dm1nPass", "$ecretPa55", "{x9!kQz2", "<notclosed9", "*star99x"):
+            with self.subTest(password=password[:2]):
+                self.assertTrue(scan(j("postgres://u:", password, "@host/db")))
+
     def test_keys_numbers_and_fake_image_blocks(self):
         for value in ({self.key: 1}, {"type": "image", "text": self.key}, {"data": self.key},
                       {"n": int(j("4111", "1111" * 3))}):
@@ -238,6 +263,9 @@ class HermesPlugin(unittest.TestCase):
         self.assertNotIn(key, on["transform_terminal_output"](output=key))
         marker = "[REDACTED by clipboard-guard: AWS access key]"
         self.assertEqual(on["pre_tool_call"](tool_name="write_file", args={"content": marker})["action"], "block")
+        repeated = '{"a": "%s", "a": "x"}' % key
+        self.assertNotIn(key, on["transform_tool_result"](result=repeated))
+        self.assertNotIn(key, on["transform_tool_result"](result="[" * 100_000 + key))
         self.assertIn("withheld", self.load("/nonexistent")["transform_tool_result"](result=key))
 
 
