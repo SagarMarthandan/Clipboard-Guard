@@ -1,0 +1,141 @@
+mod hook;
+mod install;
+mod redact;
+mod rules;
+mod state;
+#[cfg(target_os = "macos")]
+mod watch;
+
+use serde_json::{json, Value};
+use std::io::{Read, Write};
+
+const USAGE: &str = "usage: clipboard-guard <command>
+
+  install [name...]     set up harnesses: claude codex pi omp hermes deepseek watcher
+                        (no names: every harness found on this machine)
+  uninstall [name...]   remove them again (no names: everything)
+  status                show what is set up
+  pause 10m             silence the clipboard warning (s, m, h; 0 resumes)
+  allow                 stop flagging your own email or phone number
+  counts                clipboard alerts shown, by rule
+  scan                  list findings in stdin, without the values
+  redact                redact JSON from stdin (used by the adapters)
+  hook claude|codex|deepseek   command hook (used by the harnesses)
+  watch                 watch the clipboard (macOS)";
+
+fn fail(message: &str) -> ! {
+    eprintln!("{message}");
+    std::process::exit(2);
+}
+
+fn stdin() -> Vec<u8> {
+    let mut buffer = Vec::new();
+    if std::io::stdin().read_to_end(&mut buffer).is_err() {
+        fail("could not read stdin");
+    }
+    buffer
+}
+
+fn emit(value: &Value) {
+    if std::io::stdout().write_all(value.to_string().as_bytes()).is_err() {
+        fail("could not write output");
+    }
+}
+
+fn json_stdin() -> Value {
+    serde_json::from_slice(&stdin()).unwrap_or_else(|_| fail("expected JSON on stdin"))
+}
+
+fn read_hidden(prompt: &str) -> String {
+    eprint!("{prompt}");
+    // SAFETY: plain termios calls on stdin with a zeroed struct that tcgetattr fills.
+    let mut term: libc::termios = unsafe { std::mem::zeroed() };
+    let tty = unsafe { libc::tcgetattr(0, &mut term) } == 0;
+    if tty {
+        let mut quiet = term;
+        quiet.c_lflag &= !libc::ECHO;
+        unsafe { libc::tcsetattr(0, libc::TCSANOW, &quiet) };
+    }
+    let mut line = String::new();
+    let read = std::io::stdin().read_line(&mut line);
+    if tty {
+        unsafe { libc::tcsetattr(0, libc::TCSANOW, &term) };
+        eprintln!();
+    }
+    if read.is_err() {
+        fail("no input");
+    }
+    line.trim().to_string()
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let rest: Vec<&str> = args.iter().skip(1).map(String::as_str).collect();
+    let allow = state::Allowlist::load;
+    match args.first().map(String::as_str) {
+        Some("scan") => {
+            let text = String::from_utf8_lossy(&stdin()).into_owned();
+            // Offsets are in characters.
+            let findings: Vec<Value> = rules::scan(&text, &allow())
+                .iter()
+                .map(|f| {
+                    json!({"rule": f.rule, "name": f.name, "level": f.level.as_str(),
+                           "start": text[..f.start].chars().count(), "end": text[..f.end].chars().count()})
+                })
+                .collect();
+            emit(&Value::Array(findings));
+        }
+        Some("redact") => {
+            let mut value = json_stdin();
+            let mut found = redact::Found::default();
+            redact::value(&mut value, &allow(), &mut found);
+            emit(&json!({"value": value, "high": found.high, "medium": found.medium}));
+        }
+        Some("hook") => {
+            let dialect = match rest.first() {
+                Some(&"claude") => hook::Dialect::Claude,
+                Some(&("codex" | "deepseek")) => hook::Dialect::Feedback,
+                _ => fail(USAGE),
+            };
+            if let Some(reply) = hook::reply(&json_stdin(), dialect, &allow()) {
+                emit(&reply);
+            }
+        }
+        Some("install") => install::run(&rest, true),
+        Some("uninstall") => install::run(&rest, false),
+        Some("status") => install::status(),
+        Some("pause") => {
+            let Some(text) = rest.first() else { fail(USAGE) };
+            let (number, unit) = match text.chars().last() {
+                Some('s') => (&text[..text.len() - 1], 1.0),
+                Some('m') => (&text[..text.len() - 1], 60.0),
+                Some('h') => (&text[..text.len() - 1], 3600.0),
+                _ => (*text, 60.0),
+            };
+            let number: f64 = number.parse().ok().filter(|n| *n >= 0.0).unwrap_or_else(|| fail(USAGE));
+            state::pause(number * unit).unwrap_or_else(|e| fail(&format!("could not save: {e}")));
+            println!("{}", if number == 0.0 { "resumed".into() } else { format!("paused for {text}") });
+        }
+        Some("allow") => {
+            // Hidden prompt: the value stays out of shell history.
+            let value = read_hidden("Email or phone number to allow: ");
+            if value.is_empty() {
+                fail("nothing entered");
+            }
+            allow().add(&value).unwrap_or_else(|e| fail(&format!("could not save: {e}")));
+            println!("added");
+        }
+        Some("counts") => {
+            let mut counts: Vec<_> = state::counts().into_iter().collect();
+            counts.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+            counts.iter().for_each(|(rule, n)| println!("{n}\t{rule}"));
+        }
+        #[cfg(target_os = "macos")]
+        Some("watch") => watch::run(),
+        #[cfg(not(target_os = "macos"))]
+        Some("watch") => fail("the clipboard warning is only available on macOS for now"),
+        Some("--version" | "-V") => println!("clipboard-guard {}", env!("CARGO_PKG_VERSION")),
+        Some("help" | "--help" | "-h") => println!("{USAGE}"),
+        _ => fail(USAGE),
+    }
+}

@@ -1,91 +1,94 @@
 # Clipboard Guard
 
-A small macOS tool that warns you when the clipboard holds a secret or personal data, before you paste it into an AI coding tool. In Claude Code it also blocks and redacts.
+Keeps secrets and personal data out of AI coding harnesses on macOS and Linux. It blocks or redacts them inside the harness, and on macOS it also warns you when the clipboard holds them.
 
 Everything runs locally: no network calls, no LLM. The same text and rules always give the same verdict, and clipboard content is never written to disk or logs.
+
+## Install
+
+Pick one:
+
+```sh
+# Script (prebuilt binary, checksum verified, into ~/.local/bin)
+curl -fsSL https://raw.githubusercontent.com/SagarMarthandan/Clipboard-Guard/main/install.sh | sh
+
+# Cargo
+cargo install --git https://github.com/SagarMarthandan/Clipboard-Guard
+
+# Homebrew (builds from source)
+brew tap SagarMarthandan/clipboard-guard https://github.com/SagarMarthandan/Clipboard-Guard
+brew install --HEAD clipboard-guard
+
+# npm
+npm install -g clipboard-guard
+```
+
+Then set up your harnesses:
+
+```sh
+clipboard-guard install            # everything found on this machine
+clipboard-guard install claude pi  # or only what you name
+clipboard-guard status
+```
+
+It backs up any settings file before changing it.
+
+> **Run `clipboard-guard uninstall` before removing the program.** The Claude Code hooks block your prompt if the program is missing.
+
+## What each harness gets
+
+| Harness | Your prompt | Tool output | `@file` | Notes |
+|---|---|---|---|---|
+| Claude Code (2.1.299+) | Blocked | Redacted | Turned into a tool read, then redacted | **Output of a failed command reaches the model;** you get a warning |
+| Codex | Blocked | Redacted | Read by a tool, then redacted | Trust the hooks once with `/hooks`, or they do not run |
+| pi | Blocked | Redacted | Redacted | |
+| omp | Blocked | Redacted | Redacted | With `omp -p` the prompt is redacted, not blocked |
+| Hermes *(experimental)* | **Not covered** in the terminal; skipped on messaging platforms | Redacted | Not tested | Run `hermes plugins enable clipboard-guard` |
+| DeepSeek Harness *(experimental)* | Blocked | Redacted | Not tested | Add the printed snippet to its config. It continues if a hook fails |
+
+Claude Code, Codex, pi and omp were tested with a real model. **Hermes and DeepSeek Harness have never been run against the real programs**; their adapters follow the documentation.
+
+In Claude Code, Codex and the others, a secret you type can still be saved in local history even when it is blocked. Shell commands you run yourself with `!` are only covered in pi and omp.
 
 ## What it detects
 
 | Level | Examples | Behaviour |
 |---|---|---|
-| High | Private keys, JWTs, AWS / GitHub / GitLab / Slack / Stripe / OpenAI / Anthropic / Google / Apple tokens, URLs with passwords, card numbers, IBANs, password-manager items | Warns on copy and on switching to a harness app; hooks block or redact |
-| Medium | `password=` assignments, AWS secret keys, password hashes, emails, phone numbers, German tax IDs | Warns on switching to a harness app; hooks only warn |
+| High | Private keys, JWTs, AWS / GitHub / GitLab / Slack / Stripe / OpenAI / Anthropic / Google / Apple tokens, URLs with passwords, card numbers, IBANs, password-manager items | Blocked or redacted; clipboard warns on copy and on switching apps |
+| Medium | `password=` assignments, AWS secret keys, password hashes, emails, phone numbers, German tax IDs | Never blocked; you get a warning |
 
-Harness apps are Ghostty, VS Code and Claude. The list is in `Sources/Watcher.swift`.
+## Clipboard warning (macOS)
 
-## Install
+`clipboard-guard install watcher` starts it at login. A small panel appears when you copy something high-level, and again when you switch to a terminal, VS Code, Cursor, Zed, Claude or Codex. The list is in `src/watch.rs`.
 
-Needs macOS and a Swift toolchain (built with Swift 6.4 on macOS 27, Apple silicon).
-
-```sh
-./install.sh      # build, install to ~/.local/bin, start at login
-./uninstall.sh
-```
+Linux has no clipboard warning yet.
 
 ## Commands
 
-`~/.local/bin` must be on your `PATH`.
-
 | Command | Does |
 |---|---|
-| `clipguard pause 10m` | Silence the watcher (`0` resumes) |
-| `clipguard allow` | Stop flagging your own email or phone number (stored as a salted hash) |
-| `clipguard counts` | Alerts shown, by rule |
-| `clipguard scan < file` | Show what the rules find, without the values |
-
-## Claude Code
-
-`install.sh` doesn't edit your Claude Code settings. Add this to `~/.claude/settings.json`, merging it with any hooks you already have. `onFailure` needs Claude Code 2.1.295 or later, and the `env` setting needs 2.1.299 or later.
-
-```json
-{
-  "env": { "CLAUDE_CODE_DISABLE_FILE_MENTIONS": "1" },
-  "hooks": {
-    "UserPromptSubmit": [
-      { "hooks": [{ "type": "command", "command": "$HOME/.local/bin/clipguard hook", "timeout": 10, "onFailure": "block" }] }
-    ],
-    "PreToolUse": [
-      { "matcher": "Write|Edit|MultiEdit", "hooks": [{ "type": "command", "command": "$HOME/.local/bin/clipguard hook", "timeout": 10, "onFailure": "block" }] }
-    ],
-    "PostToolUse": [
-      { "matcher": "*", "hooks": [{ "type": "command", "command": "$HOME/.local/bin/clipguard hook", "timeout": 10 }] }
-    ],
-    "PostToolUseFailure": [
-      { "matcher": "*", "hooks": [{ "type": "command", "command": "$HOME/.local/bin/clipguard hook", "timeout": 10 }] }
-    ]
-  }
-}
-```
-
-This blocks prompts containing high-level findings, redacts them from the output of successful tool calls, and stops the redaction marker being written over a real secret.
-
-- **`@file` mentions** insert file contents without any hook seeing them. The `env` setting turns that off, so Claude reads the file with a tool and the output is redacted.
-- **Failed tool calls** cannot be redacted by a hook. If one prints a secret, the model sees it and you get a warning.
-- A blocked prompt can still be saved in Claude Code's local history.
-- Commands you run yourself with `!` have not been tested.
-
-## pi
-
-I also use it from a `paste-guard.ts` extension for [pi](https://github.com/badlogic/pi-mono), which calls `clipguard scan --batch`. That extension is not part of this repo.
-
-## Tests
-
-```sh
-./build.sh
-python3 tests/test_scan.py
-node tests/test_paste_guard.mjs   # only with the pi extension installed
-```
+| `clipboard-guard pause 10m` | Silence the clipboard warning (`0` resumes). Harness blocking stays on |
+| `clipboard-guard allow` | Stop flagging your own email or phone number (stored as a salted hash) |
+| `clipboard-guard counts` | Clipboard alerts shown, by rule |
+| `clipboard-guard scan < file` | Show what the rules find, without the values |
+| `clipboard-guard uninstall` | Remove all harness settings and the watcher |
 
 ## Limits
 
-- This is a guard against accidents. Anything running as your user can pause the watcher or add to the allowlist.
+- This guards against accidents. Anything running as your user can change its settings.
 - It will not catch everything, especially names, addresses and secrets with no recognisable format.
-- The clipboard watcher warns but cannot stop a paste, and a very fast paste can beat it.
+- The clipboard warning cannot stop a paste, and a very fast paste can beat it.
 - Only the first 1 MB of the clipboard is scanned; you are told when it is larger.
-- Screenshots and copied files are not scanned.
-- Clipboard history apps may already hold a copy after you clear it.
+- Images, screenshots and copied files are not scanned.
 
-Design notes are in [`PLAN.md`](PLAN.md).
+## Development
+
+```sh
+cargo build --release
+cargo test --release
+python3 tests/test_scan.py
+node tests/test_adapters.mjs
+```
 
 ## License
 

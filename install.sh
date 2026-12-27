@@ -1,35 +1,32 @@
 #!/bin/sh
-# Builds clipguard, installs it to ~/.local/bin and starts the watcher at login.
+# Downloads the latest release binary, checks its checksum and puts it in ~/.local/bin.
+# It changes no harness settings; run `clipboard-guard install` for that.
 set -eu
-cd "$(dirname "$0")"
-sh build.sh
 
-label=local.clipguard.watch
-bin="$HOME/.local/bin/clipguard"
-plist="$HOME/Library/LaunchAgents/$label.plist"
-log="$HOME/Library/Logs/clipguard.log"
+case "$(uname -s)" in
+  Darwin) os=apple-darwin ;;
+  Linux) os=unknown-linux-musl ;;
+  *) echo "clipboard-guard supports macOS and Linux only" >&2; exit 1 ;;
+esac
+case "$(uname -m)" in
+  arm64 | aarch64) arch=aarch64 ;;
+  x86_64 | amd64) arch=x86_64 ;;
+  *) echo "unsupported processor: $(uname -m)" >&2; exit 1 ;;
+esac
 
-mkdir -p "$HOME/.local/bin" "$HOME/Library/LaunchAgents"
-launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
-install -m 755 build/clipguard "$bin"
+name="clipboard-guard-$arch-$os.tar.gz"
+base="https://github.com/SagarMarthandan/Clipboard-Guard/releases/latest/download"
+dir="${CLIPBOARD_GUARD_BIN_DIR:-$HOME/.local/bin}"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
 
-cat > "$plist" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>$label</string>
-  <key>ProgramArguments</key><array><string>$bin</string><string>watch</string></array>
-  <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><true/>
-  <key>LimitLoadToSessionType</key><string>Aqua</string>
-  <key>ProcessType</key><string>Interactive</string>
-  <key>StandardOutPath</key><string>$log</string>
-  <key>StandardErrorPath</key><string>$log</string>
-</dict>
-</plist>
-PLIST
+curl -fsSL "$base/$name" -o "$tmp/$name"
+curl -fsSL "$base/$name.sha256" -o "$tmp/$name.sha256"
+if command -v sha256sum >/dev/null; then check="sha256sum -c"; else check="shasum -a 256 -c"; fi
+(cd "$tmp" && $check "$name.sha256" >/dev/null) || { echo "checksum mismatch; nothing installed" >&2; exit 1; }
 
-# bootout returns before the old agent is gone, so bootstrap can need a second try.
-launchctl bootstrap "gui/$(id -u)" "$plist" 2>/dev/null || { sleep 2; launchctl bootstrap "gui/$(id -u)" "$plist"; }
-echo "clipguard installed and running"
+tar -xzf "$tmp/$name" -C "$tmp"
+mkdir -p "$dir"
+install -m 755 "$tmp/clipboard-guard" "$dir/clipboard-guard"
+echo "installed $dir/clipboard-guard"
+echo "next: $dir/clipboard-guard install"

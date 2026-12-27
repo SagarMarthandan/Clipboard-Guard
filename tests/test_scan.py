@@ -7,9 +7,9 @@ import tempfile
 import time
 import unittest
 
-BINARY = os.path.join(os.path.dirname(__file__), "..", "build", "clipguard")
+BINARY = os.path.join(os.path.dirname(__file__), "..", "target", "release", "clipboard-guard")
 HOME = tempfile.mkdtemp()
-ENV = {**os.environ, "CLIPGUARD_HOME": HOME}
+ENV = {**os.environ, "CLIPBOARD_GUARD_HOME": HOME}
 
 
 def scan(text):
@@ -74,20 +74,24 @@ class Rules(unittest.TestCase):
         self.assertEqual(scan("d41d8cd98f00b204e9800998ecf8427e\n4b825dc642cb6eb9a060e54bf8d69288fbee4904\n"
                               "550e8400-e29b-41d4-a716-446655440000\n"), [])
 
-    def test_offsets_are_utf16_and_value_is_never_output(self):
+    def test_offsets_are_characters_and_value_is_never_output(self):
         key = j("AKIA", "ABCDEFGH12345678")
         out = scan("😀 " + key)
-        self.assertEqual([(f["start"], f["end"]) for f in out], [(3, 23)])
+        self.assertEqual([(f["start"], f["end"]) for f in out], [(2, 22)])
         self.assertNotIn(key, json.dumps(out))
 
     def test_overlaps_merge(self):
         found = scan(j("token=", "gh", "p_", A, "abcd"))
         self.assertEqual([(f["rule"], f["level"]) for f in found], [("github-token", "high")])
 
-    def test_batch(self):
-        out = subprocess.run([BINARY, "scan", "--batch"], input=json.dumps(["clean", j("AKIA", "ABCDEFGH12345678")]).encode(),
-                             capture_output=True, check=True, env=ENV)
-        self.assertEqual([len(f) for f in json.loads(out.stdout)], [0, 1])
+    def test_redact_nested_json(self):
+        key = j("AKIA", "ABCDEFGH12345678")
+        value = {"a": [f"😀 {key}!", {"type": "image", "data": key}], "n": 1, "ok": True}
+        out = subprocess.run([BINARY, "redact"], input=json.dumps(value).encode(), capture_output=True, check=True, env=ENV)
+        out = json.loads(out.stdout)
+        self.assertEqual(out["value"], {"a": ["😀 [REDACTED by clipboard-guard: AWS access key]!",
+                                             {"type": "image", "data": key}], "n": 1, "ok": True})
+        self.assertEqual(out["high"], ["AWS access key"])
 
     def test_one_megabyte_is_fast(self):
         lines = ["let value = compute(input, 42) // see https://host/path at 12:30 +1 sk- ASIA @ 01 (x)",
@@ -121,8 +125,8 @@ class Rules(unittest.TestCase):
         return time.perf_counter() - start
 
 
-def hook(event, **fields):
-    out = subprocess.run([BINARY, "hook"], input=json.dumps({"hook_event_name": event, **fields}).encode(),
+def hook(event, dialect="claude", **fields):
+    out = subprocess.run([BINARY, "hook", dialect], input=json.dumps({"hook_event_name": event, **fields}).encode(),
                          capture_output=True, check=True, env=ENV)
     return json.loads(out.stdout) if out.stdout else None
 
@@ -141,16 +145,52 @@ class Hooks(unittest.TestCase):
     def test_tool_output_keeps_its_shape(self):
         response = {"stdout": "k=" + self.key, "stderr": "", "interrupted": False, "isImage": False}
         out = hook("PostToolUse", tool_name="Bash", tool_response=response)["hookSpecificOutput"]["updatedToolOutput"]
-        self.assertEqual(out, {**response, "stdout": "k=[REDACTED by clipguard: AWS access key]"})
+        self.assertEqual(out, {**response, "stdout": "k=[REDACTED by clipboard-guard: AWS access key]"})
         self.assertIs(out["interrupted"], False)
         self.assertIsNone(hook("PostToolUse", tool_response={"stdout": "clean"}))
 
+    def test_codex_replaces_output_with_a_block_message(self):
+        for dialect in ("codex", "deepseek"):
+            reply = hook("PostToolUse", dialect, tool_response={"output": "k=" + self.key})
+            self.assertEqual(reply["decision"], "block")
+            self.assertIn("[REDACTED by clipboard-guard: AWS access key]", reply["reason"])
+            self.assertNotIn(self.key, json.dumps(reply))
+
+    def test_patch_cannot_add_a_marker(self):
+        marker = "[REDACTED by clipboard-guard: AWS access key]"
+        for line, denied in (("+key=" + marker, True), (" key=" + marker, False)):
+            patch = f"*** Begin Patch\n*** Update File: a\n{line}\n*** End Patch"
+            self.assertEqual(hook("PreToolUse", "codex", tool_input={"command": patch}) is not None, denied)
+
     def test_markers_are_not_written_back(self):
-        text = "[REDACTED by clipguard: AWS access key]"
+        text = "[REDACTED by clipboard-guard: AWS access key]"
         for tool_input in ({"content": text}, {"new_string": text}, {"edits": [{"new_string": text}]}):
             reply = hook("PreToolUse", tool_input=tool_input)
             self.assertEqual(reply["hookSpecificOutput"]["permissionDecision"], "deny")
         self.assertIsNone(hook("PreToolUse", tool_input={"content": "fine"}))
+
+
+class HermesPlugin(unittest.TestCase):
+    """Drives the experimental Hermes plugin with a fake host."""
+
+    def load(self, binary):
+        source = open(os.path.join(os.path.dirname(__file__), "..", "adapters", "hermes_plugin.py")).read()
+        scope = {}
+        exec(compile(source.replace("__CLIPBOARD_GUARD_BIN__", binary), "plugin", "exec"), scope)
+        hooks = {}
+        scope["register"](type("Ctx", (), {"register_hook": lambda _, name, fn: hooks.update({name: fn})})())
+        return hooks
+
+    def test_hooks(self):
+        os.environ["CLIPBOARD_GUARD_HOME"] = HOME
+        key = j("AKIA", "ABCDEFGH12345678")
+        on = self.load(os.path.abspath(BINARY))
+        self.assertNotIn(key, on["transform_tool_result"](result=json.dumps({"out": key})))
+        self.assertIsNone(on["transform_tool_result"](result="clean"))
+        self.assertNotIn(key, on["transform_terminal_output"](output=key))
+        marker = "[REDACTED by clipboard-guard: AWS access key]"
+        self.assertEqual(on["pre_tool_call"](tool_name="write_file", args={"content": marker})["action"], "block")
+        self.assertIn("withheld", self.load("/nonexistent")["transform_tool_result"](result=key))
 
 
 if __name__ == "__main__":

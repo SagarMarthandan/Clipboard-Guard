@@ -1,0 +1,359 @@
+//! Writes and removes each harness's configuration. Existing files are backed up first.
+use crate::state::{directory, home, now};
+use serde_json::{json, Map, Value};
+use std::io;
+use std::path::{Path, PathBuf};
+
+const HARNESSES: [&str; 6] = ["claude", "codex", "pi", "omp", "hermes", "deepseek"];
+const PI_ADAPTER: &str = include_str!("../adapters/pi.ts");
+const HERMES_PLUGIN: &str = include_str!("../adapters/hermes_plugin.py");
+const LABEL: &str = "io.github.sagarmarthandan.clipboard-guard";
+/// Marks our hook entries, so install is repeatable and uninstall removes only our own.
+const TAG: &str = "clipboard-guard";
+
+fn env_dir(variable: &str, fallback: &str) -> PathBuf {
+    std::env::var_os(variable).map(PathBuf::from).unwrap_or_else(|| home().join(fallback))
+}
+
+fn config_dir(name: &str) -> PathBuf {
+    match name {
+        "claude" => env_dir("CLAUDE_CONFIG_DIR", ".claude"),
+        "codex" => env_dir("CODEX_HOME", ".codex"),
+        "pi" => env_dir("PI_CODING_AGENT_DIR", ".pi/agent"),
+        "omp" => home().join(".omp/agent"),
+        "hermes" => env_dir("HERMES_HOME", ".hermes"),
+        _ => home().join(".deepseek"),
+    }
+}
+
+/// Path written into configs. A PATH entry is preferred because it survives upgrades (Homebrew).
+fn binary() -> io::Result<String> {
+    let current = std::env::current_exe()?;
+    let real = current.canonicalize()?;
+    let on_path = std::env::var_os("PATH").and_then(|path| {
+        std::env::split_paths(&path)
+            .map(|dir| dir.join(TAG))
+            .find(|candidate| candidate.is_absolute() && candidate.canonicalize().is_ok_and(|c| c == real))
+    });
+    let chosen = on_path.unwrap_or(current).to_string_lossy().into_owned();
+    if chosen.contains("/_npx/") {
+        return Err(io::Error::other("npx runs from a temporary folder. Install first: npm install -g clipboard-guard"));
+    }
+    Ok(chosen)
+}
+
+fn shell_quote(path: &str) -> String {
+    format!("'{}'", path.replace('\'', r"'\''"))
+}
+
+fn backup(path: &Path) -> io::Result<()> {
+    if path.exists() {
+        let mut copy = path.as_os_str().to_owned();
+        copy.push(format!(".bak-clipboard-guard-{}", now() as u64));
+        std::fs::copy(path, copy)?;
+    }
+    Ok(())
+}
+
+fn read_json(path: &Path) -> io::Result<Value> {
+    match std::fs::read(path) {
+        // Never overwrite a file we cannot parse.
+        Ok(data) => serde_json::from_slice(&data)
+            .map_err(|e| io::Error::other(format!("{} is not valid JSON ({e}); left unchanged", path.display()))),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(json!({})),
+        Err(e) => Err(e),
+    }
+}
+
+fn save_json(path: &Path, before: &Value, after: &Value) -> io::Result<()> {
+    if before == after {
+        return Ok(());
+    }
+    backup(path)?;
+    std::fs::create_dir_all(path.parent().expect("parent"))?;
+    // Writing through the existing path keeps symlinked dotfiles and permissions.
+    std::fs::write(path, serde_json::to_string_pretty(after)? + "\n")
+}
+
+/// Removes our entries from a `hooks` object, leaving everyone else's alone.
+fn strip(hooks: &mut Map<String, Value>) {
+    for groups in hooks.values_mut().filter_map(Value::as_array_mut) {
+        groups.retain_mut(|group| match group["hooks"].as_array_mut() {
+            Some(list) => {
+                let before = list.len();
+                list.retain(|h| !h["command"].as_str().is_some_and(|c| c.contains(TAG)));
+                !(list.is_empty() && before > 0)
+            }
+            None => true,
+        });
+    }
+    hooks.retain(|_, groups| !groups.as_array().is_some_and(Vec::is_empty));
+}
+
+/// (event, matcher, block the action if the hook fails)
+type Events = &'static [(&'static str, Option<&'static str>, bool)];
+const CLAUDE_EVENTS: Events = &[
+    ("UserPromptSubmit", None, true),
+    ("PreToolUse", Some("Write|Edit|MultiEdit"), true),
+    ("PostToolUse", Some("*"), false),
+    ("PostToolUseFailure", Some("*"), false),
+];
+const CODEX_EVENTS: Events =
+    &[("UserPromptSubmit", None, false), ("PreToolUse", Some("Write|Edit|apply_patch"), false), ("PostToolUse", Some(".*"), false)];
+
+fn edit_hooks(root: &mut Value, events: Events, command: Option<&str>) -> io::Result<()> {
+    let invalid = || io::Error::other("unexpected shape of the hooks settings; left unchanged");
+    let object = root.as_object_mut().ok_or_else(invalid)?;
+    let hooks = object.entry("hooks").or_insert_with(|| json!({})).as_object_mut().ok_or_else(invalid)?;
+    strip(hooks);
+    if let Some(command) = command {
+        for (event, matcher, block) in events {
+            let mut handler = json!({"type": "command", "command": command, "timeout": 10});
+            if *block {
+                handler["onFailure"] = json!("block");
+            }
+            let mut group = json!({"hooks": [handler]});
+            if let Some(matcher) = matcher {
+                group["matcher"] = json!(matcher);
+            }
+            hooks.entry(*event).or_insert_with(|| json!([])).as_array_mut().ok_or_else(invalid)?.push(group);
+        }
+    }
+    if hooks.is_empty() {
+        object.remove("hooks");
+    }
+    Ok(())
+}
+
+fn claude(install: bool) -> io::Result<String> {
+    let path = config_dir("claude").join("settings.json");
+    let before = read_json(&path)?;
+    let mut after = before.clone();
+    let command = if install { Some(format!("{} hook claude", shell_quote(&binary()?))) } else { None };
+    edit_hooks(&mut after, CLAUDE_EVENTS, command.as_deref())?;
+    // @file mentions put file contents in the prompt without any hook seeing them.
+    let ours = directory().join("claude-env-added");
+    if install {
+        let env = after.as_object_mut().expect("object").entry("env").or_insert_with(|| json!({}));
+        if let Some(env) = env.as_object_mut() {
+            if !env.contains_key("CLAUDE_CODE_DISABLE_FILE_MENTIONS") {
+                env.insert("CLAUDE_CODE_DISABLE_FILE_MENTIONS".into(), json!("1"));
+                std::fs::create_dir_all(directory())?;
+                std::fs::write(&ours, "")?;
+            }
+        }
+    } else if ours.exists() {
+        if let Some(env) = after["env"].as_object_mut() {
+            env.remove("CLAUDE_CODE_DISABLE_FILE_MENTIONS");
+            if env.is_empty() {
+                after.as_object_mut().expect("object").remove("env");
+            }
+        }
+        std::fs::remove_file(&ours)?;
+    }
+    save_json(&path, &before, &after)?;
+    Ok(if install {
+        format!("{}\n  Restart open sessions. Needs Claude Code 2.1.299 or later.", path.display())
+    } else {
+        path.display().to_string()
+    })
+}
+
+fn codex(install: bool) -> io::Result<String> {
+    let path = config_dir("codex").join("hooks.json");
+    let before = read_json(&path)?;
+    let mut after = before.clone();
+    let command = if install { Some(format!("{} hook codex", shell_quote(&binary()?))) } else { None };
+    edit_hooks(&mut after, CODEX_EVENTS, command.as_deref())?;
+    save_json(&path, &before, &after)?;
+    Ok(if install {
+        format!("{}\n  Codex skips new hooks until you trust them: open codex and run /hooks.", path.display())
+    } else {
+        path.display().to_string()
+    })
+}
+
+fn file(path: &Path, content: Option<String>) -> io::Result<()> {
+    match content {
+        Some(content) => {
+            std::fs::create_dir_all(path.parent().expect("parent"))?;
+            std::fs::write(path, content)
+        }
+        None => match std::fs::remove_file(path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        },
+    }
+}
+
+/// The template holds the path inside a double-quoted string literal.
+fn template(source: &str) -> io::Result<String> {
+    let escaped = serde_json::to_string(&binary()?)?;
+    Ok(source.replace("__CLIPBOARD_GUARD_BIN__", &escaped[1..escaped.len() - 1]))
+}
+
+fn extension(name: &str, install: bool) -> io::Result<String> {
+    let path = config_dir(name).join("extensions/clipboard-guard.ts");
+    file(&path, if install { Some(template(PI_ADAPTER)?) } else { None })?;
+    Ok(path.display().to_string())
+}
+
+fn hermes(install: bool) -> io::Result<String> {
+    let dir = config_dir("hermes").join("plugins/clipboard-guard");
+    let manifest = "name: clipboard-guard\nversion: \"0.1\"\ndescription: Keeps secrets out of the model context\n\
+        provides_hooks:\n  - transform_tool_result\n  - transform_terminal_output\n  - pre_tool_call\n  - pre_gateway_dispatch\n";
+    file(&dir.join("plugin.yaml"), install.then(|| manifest.to_string()))?;
+    file(&dir.join("__init__.py"), if install { Some(template(HERMES_PLUGIN)?) } else { None })?;
+    if !install {
+        let _ = std::fs::remove_dir_all(dir.join("__pycache__"));
+        let _ = std::fs::remove_dir(&dir);
+        return Ok(dir.display().to_string());
+    }
+    Ok(format!("{}\n  EXPERIMENTAL. Enable it: hermes plugins enable clipboard-guard\n  \
+        Hermes cannot block prompts you type in the terminal; only tool output is redacted.", dir.display()))
+}
+
+fn deepseek(install: bool) -> io::Result<String> {
+    let path = directory().join("deepseek-hooks.json");
+    if !install {
+        file(&path, None)?;
+        return Ok(format!("{}\n  Also remove the dsh-hooks-claude-code entry from your DeepSeek Harness config.", path.display()));
+    }
+    let mut root = json!({});
+    edit_hooks(&mut root, CODEX_EVENTS, Some(&format!("{} hook deepseek", shell_quote(&binary()?))))?;
+    file(&path, Some(serde_json::to_string_pretty(&root)? + "\n"))?;
+    Ok(format!(
+        "{}\n  EXPERIMENTAL. Add this to your DeepSeek Harness config:\n\n  - name: '@deepseek-ai/dsh-hooks-claude-code'\n    config:\n      configPath: {}",
+        path.display(),
+        json!(path.to_string_lossy())
+    ))
+}
+
+fn watcher(install: bool) -> io::Result<String> {
+    if !cfg!(target_os = "macos") {
+        return Err(io::Error::other("the clipboard warning is only available on macOS for now"));
+    }
+    let path = home().join(format!("Library/LaunchAgents/{LABEL}.plist"));
+    // SAFETY: getuid cannot fail.
+    let domain = format!("gui/{}", unsafe { libc::getuid() });
+    let launchctl = |args: &[&str]| {
+        std::process::Command::new("/bin/launchctl").args(args).output().map(|o| o.status.success())
+    };
+    launchctl(&["bootout", &format!("{domain}/{LABEL}")])?;
+    if !install {
+        file(&path, None)?;
+        return Ok(path.display().to_string());
+    }
+    let xml = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let log = xml(&home().join("Library/Logs/clipboard-guard.log").to_string_lossy());
+    let plist = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>{LABEL}</string>
+  <key>ProgramArguments</key><array><string>{}</string><string>watch</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>LimitLoadToSessionType</key><string>Aqua</string>
+  <key>ProcessType</key><string>Interactive</string>
+  <key>StandardOutPath</key><string>{log}</string>
+  <key>StandardErrorPath</key><string>{log}</string>
+</dict>
+</plist>
+"#,
+        xml(&binary()?)
+    );
+    file(&path, Some(plist))?;
+    let file_path = path.to_string_lossy().into_owned();
+    // bootout returns before the old agent is gone, so bootstrap can need a second try.
+    for attempt in 0..5 {
+        std::thread::sleep(std::time::Duration::from_millis(500 * attempt));
+        if launchctl(&["bootstrap", &domain, &file_path])? {
+            return Ok(path.display().to_string());
+        }
+    }
+    Err(io::Error::other("launchctl could not start the watcher"))
+}
+
+fn apply(name: &str, install: bool) -> io::Result<String> {
+    match name {
+        "claude" => claude(install),
+        "codex" => codex(install),
+        "pi" | "omp" => extension(name, install),
+        "hermes" => hermes(install),
+        "deepseek" => deepseek(install),
+        "watcher" => watcher(install),
+        _ => Err(io::Error::other("unknown name")),
+    }
+}
+
+fn configured(name: &str) -> bool {
+    let contains = |path: PathBuf| std::fs::read_to_string(path).is_ok_and(|s| s.contains(TAG));
+    match name {
+        "claude" => contains(config_dir(name).join("settings.json")),
+        "codex" => contains(config_dir(name).join("hooks.json")),
+        "pi" | "omp" => config_dir(name).join("extensions/clipboard-guard.ts").exists(),
+        "hermes" => config_dir(name).join("plugins/clipboard-guard/__init__.py").exists(),
+        "deepseek" => directory().join("deepseek-hooks.json").exists(),
+        _ => home().join(format!("Library/LaunchAgents/{LABEL}.plist")).exists(),
+    }
+}
+
+pub fn run(names: &[&str], install: bool) {
+    let mut names: Vec<&str> = names.iter().copied().filter(|n| *n != "all").collect();
+    if names.is_empty() {
+        names = HARNESSES
+            .into_iter()
+            .filter(|n| if install { config_dir(n).is_dir() } else { configured(n) })
+            .collect();
+        if if install { cfg!(target_os = "macos") } else { configured("watcher") } {
+            names.push("watcher");
+        }
+    }
+    if names.is_empty() {
+        println!("nothing to do: no harness found");
+    }
+    let mut failed = false;
+    for name in names {
+        match apply(name, install) {
+            Ok(detail) => println!("{} {name}: {detail}", if install { "installed" } else { "removed" }),
+            Err(error) => {
+                eprintln!("FAILED {name}: {error}");
+                failed = true;
+            }
+        }
+    }
+    if failed {
+        std::process::exit(1);
+    }
+}
+
+pub fn status() {
+    for name in HARNESSES.into_iter().chain(["watcher"]) {
+        let state = match (configured(name), name == "watcher" || config_dir(name).is_dir()) {
+            (true, _) => "set up",
+            (false, true) => "not set up",
+            (false, false) => "not found",
+        };
+        println!("{name:10} {state}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hooks_are_added_once_and_removed_cleanly() {
+        let original = json!({"model": "x", "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "other"}]}]}});
+        let mut root = original.clone();
+        edit_hooks(&mut root, CLAUDE_EVENTS, Some("'/bin/clipboard-guard' hook claude")).unwrap();
+        let once = root.clone();
+        edit_hooks(&mut root, CLAUDE_EVENTS, Some("'/bin/clipboard-guard' hook claude")).unwrap();
+        assert_eq!(root, once);
+        assert_eq!(root["hooks"]["PreToolUse"].as_array().unwrap().len(), 2);
+        edit_hooks(&mut root, CLAUDE_EVENTS, None).unwrap();
+        assert_eq!(root, original);
+    }
+}
