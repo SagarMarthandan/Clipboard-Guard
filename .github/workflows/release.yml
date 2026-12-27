@@ -48,6 +48,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
+          pattern: "*-apple-darwin"
           path: dist
           merge-multiple: true
       - run: |
@@ -79,6 +80,8 @@ jobs:
           registry-url: https://registry.npmjs.org
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
+          # Not "test-app", the throwaway build from the test job.
+          pattern: "{*-apple-darwin,*-linux-musl,macos-app}"
           path: dist
           merge-multiple: true
       # Signed proof that these files were built by this workflow from this repository.

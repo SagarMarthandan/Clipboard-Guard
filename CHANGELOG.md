@@ -2,7 +2,7 @@
 
 All notable changes to Clipboard Guard, newest first. Versions follow [semantic versioning](https://semver.org).
 
-## [2.0.0] - Unreleased
+## [2.0.0] - 2026-12-27
 
 ### Read before upgrading
 
@@ -93,7 +93,7 @@ First release.
 - `install`, `uninstall`, `status`, `pause`, `allow`, `counts` and `scan` commands.
 - Install script, Cargo and Homebrew installation on macOS and Linux.
 
-[2.0.0]: https://github.com/SagarMarthandan/Clipboard-Guard/compare/v0.1.3...HEAD
+[2.0.0]: https://github.com/SagarMarthandan/Clipboard-Guard/releases/tag/v2.0.0
 [0.1.3]: https://github.com/SagarMarthandan/Clipboard-Guard/releases/tag/v0.1.3
 [0.1.2]: https://github.com/SagarMarthandan/Clipboard-Guard/releases/tag/v0.1.2
 [0.1.1]: https://github.com/SagarMarthandan/Clipboard-Guard/releases/tag/v0.1.1
