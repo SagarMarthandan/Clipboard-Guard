@@ -1,20 +1,25 @@
-//! macOS clipboard warning: a floating panel on copy and on switching to a harness app.
+//! macOS clipboard warning: a panel in the middle of the screen on copy and on switching to a
+//! harness app. It also offers updates.
+use crate::hotkey::EscapeKey;
 use crate::rules::{scan, Level};
-use crate::state::{count_alert, now, paused_until, Allowlist};
+use crate::state::{count_alert, now, paused_until, update_checks_enabled, Allowlist};
+use crate::update;
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
-use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
+use objc2::runtime::{AnyObject, Sel};
+use objc2::{define_class, msg_send, sel, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSButton, NSFloatingWindowLevel, NSFont,
-    NSLayoutAttribute, NSPanel, NSPasteboard, NSPasteboardTypeString, NSRunningApplication, NSScreen, NSStackView,
+    NSImage, NSImageView, NSLayoutAttribute, NSPanel, NSPasteboard, NSPasteboardTypeString, NSRunningApplication, NSScreen, NSStackView,
     NSTextField, NSUserInterfaceLayoutOrientation, NSView, NSWindowCollectionBehavior, NSWindowStyleMask,
     NSWorkspace, NSWorkspaceApplicationKey, NSWorkspaceDidActivateApplicationNotification,
 };
 use objc2_foundation::{
-    NSArray, NSEdgeInsets, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSString, NSTimer,
+    NSArray, NSData, NSEdgeInsets, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
+    NSTimer,
 };
 use std::cell::RefCell;
 use std::collections::BTreeSet;
+use std::sync::mpsc::{channel, Receiver, Sender};
 
 /// Terminals, editors and chat apps where a paste can reach a model.
 const HARNESS_APPS: &[&str] = &[
@@ -22,6 +27,9 @@ const HARNESS_APPS: &[&str] = &[
     "com.github.wez.wezterm", "org.alacritty", "dev.warp.Warp-Stable", "com.microsoft.VSCode",
     "com.todesktop.230313mzl4w4u92", "dev.zed.Zed", "com.anthropic.claudefordesktop", "com.openai.codex",
 ];
+const ICON: &[u8] = include_bytes!("../assets/icon.svg");
+const WIDTH: f64 = 440.0;
+const DAY: f64 = 86_400.0;
 const SCAN_LIMIT: usize = 1 << 20;
 const CONCEALED: &str = "org.nspasteboard.ConcealedType";
 
@@ -34,13 +42,53 @@ struct Alert {
     partial: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Default)]
+enum Showing {
+    #[default]
+    Nothing,
+    Warning,
+    Offer,
+    Notice,
+}
+
+/// Results from the background update thread.
+enum Update {
+    Available(Option<String>),
+    CheckFailed,
+    /// Ok once the program was replaced; inside, whether setup worked and Codex's hooks changed.
+    Installed(Result<Result<bool, String>, String>),
+    /// Something else replaced the program on disk.
+    Stale,
+}
+
+#[derive(Clone, Copy, Default)]
+enum Restart {
+    #[default]
+    No,
+    At(f64),
+    /// The message asks the user to do something, so it stays until they close it.
+    AfterNotice,
+}
+
 #[derive(Default)]
-struct State {
+pub struct State {
     last_change: Option<isize>,
     alert: Option<Alert>,
     silenced: bool,
     panel: Option<Retained<NSPanel>>,
+    showing: Showing,
     panel_from_switch: bool,
+    escape: Option<EscapeKey>,
+    updates: Option<(Sender<Update>, Receiver<Update>)>,
+    next_check: f64,
+    /// A newer version waiting for an answer.
+    offer: Option<String>,
+    installing: bool,
+    /// Heading and text of the update result, kept until it is closed so a warning cannot lose it.
+    notice: Option<(&'static str, String)>,
+    notice_shown: bool,
+    restart: Restart,
+    escape_works: bool,
 }
 
 /// "AKIA…7Q". Short values show nothing at all.
@@ -103,7 +151,7 @@ define_class!(
     #[thread_kind = MainThreadOnly]
     #[name = "ClipboardGuardWatcher"]
     #[ivars = RefCell<State>]
-    struct Watcher;
+    pub struct Watcher;
 
     unsafe impl NSObjectProtocol for Watcher {}
 
@@ -111,6 +159,7 @@ define_class!(
         #[unsafe(method(tick:))]
         fn tick(&self, _timer: &NSTimer) {
             self.check(true);
+            self.poll_updates();
         }
 
         #[unsafe(method(appActivated:))]
@@ -147,16 +196,31 @@ define_class!(
             self.close_panel();
         }
 
-        /// Keep after a copy still warns at the next switch; Keep after a switch ends it.
         #[unsafe(method(keep:))]
         fn keep(&self, _sender: &AnyObject) {
-            {
+            self.dismiss();
+        }
+
+        #[unsafe(method(later:))]
+        fn later(&self, _sender: &AnyObject) {
+            self.dismiss();
+        }
+
+        #[unsafe(method(installUpdate:))]
+        fn install_update(&self, _sender: &AnyObject) {
+            let (version, sender) = {
                 let mut state = self.ivars().borrow_mut();
-                if state.panel_from_switch {
-                    state.silenced = true;
-                }
-            }
-            self.close_panel();
+                let Some(version) = state.offer.take() else { return };
+                let Some((sender, _)) = state.updates.as_ref() else { return };
+                let sender = sender.clone();
+                state.installing = true;
+                (version, sender)
+            };
+            self.notice("Updating…", &format!("Downloading version {version}."), false);
+            std::thread::spawn(move || {
+                let result = update::download(&version).map(|exe| update::refresh(&exe, false));
+                let _ = sender.send(Update::Installed(result));
+            });
         }
     }
 );
@@ -174,7 +238,9 @@ impl Watcher {
         if self.ivars().borrow().last_change == Some(count) {
             return;
         }
-        self.close_panel();
+        if self.ivars().borrow().showing == Showing::Warning {
+            self.close_panel();
+        }
         let alert = inspect(&pasteboard, count);
         {
             let mut state = self.ivars().borrow_mut();
@@ -188,20 +254,135 @@ impl Watcher {
     }
 
     fn close_panel(&self) {
-        let panel = self.ivars().borrow_mut().panel.take();
+        let panel = {
+            let mut state = self.ivars().borrow_mut();
+            state.escape = None;
+            state.showing = Showing::Nothing;
+            state.panel.take()
+        };
         if let Some(panel) = panel {
             panel.close();
         }
+    }
+
+    /// The Escape key and the second button. Keep after a copy still warns at the next
+    /// switch to a harness app; Keep after a switch ends it.
+    pub fn dismiss(&self) {
+        {
+            let mut state = self.ivars().borrow_mut();
+            match state.showing {
+                Showing::Warning if state.panel_from_switch => state.silenced = true,
+                Showing::Offer => state.offer = None,
+                Showing::Notice if state.notice_shown => state.notice = None,
+                _ => {}
+            }
+        }
+        self.close_panel();
+    }
+
+    fn poll_updates(&self) {
+        let (due, message) = {
+            let mut state = self.ivars().borrow_mut();
+            let due = now() >= state.next_check && !state.installing;
+            if due {
+                state.next_check = now() + DAY;
+            }
+            let message = state.updates.as_ref().and_then(|(_, receiver)| receiver.try_recv().ok());
+            (due, message)
+        };
+        if due {
+            let sender = self.ivars().borrow().updates.as_ref().map(|(sender, _)| sender.clone());
+            if let Some(sender) = sender {
+                // Off the main thread, so a slow network never delays a warning.
+                std::thread::spawn(move || {
+                    let result = if update::replaced_on_disk() {
+                        Update::Stale
+                    } else if update_checks_enabled() {
+                        update::available().map_or(Update::CheckFailed, Update::Available)
+                    } else {
+                        return;
+                    };
+                    let _ = sender.send(result);
+                });
+            }
+        }
+        if let Some(message) = message {
+            let mut state = self.ivars().borrow_mut();
+            match message {
+                Update::Available(version) => state.offer = version,
+                Update::CheckFailed => state.next_check = now() + 3600.0,
+                Update::Stale if matches!(state.restart, Restart::No) => state.restart = Restart::At(now()),
+                Update::Stale => {}
+                Update::Installed(result) => {
+                    state.installing = false;
+                    let (heading, text, restart) = match result {
+                        Ok(Ok(false)) => {
+                            let text = "Restart open pi, omp and Claude Code sessions.".to_string();
+                            ("Updated", text, Restart::At(now() + 8.0))
+                        }
+                        Ok(Ok(true)) => {
+                            let text = format!("Restart open pi, omp and Claude Code sessions.\n{}", update::CODEX_NOTE);
+                            ("Updated", text, Restart::AfterNotice)
+                        }
+                        Ok(Err(error)) => {
+                            let text = format!("{error}\nThen run `clipboard-guard install <name>` for what failed.");
+                            ("Updated, but setup failed", text, Restart::AfterNotice)
+                        }
+                        Err(error) => ("Update failed", error, Restart::No),
+                    };
+                    state.notice = Some((heading, text));
+                    state.notice_shown = false;
+                    state.restart = restart;
+                }
+            }
+        }
+        // None of this may replace or cut short an open warning.
+        if self.ivars().borrow().showing == Showing::Warning {
+            return;
+        }
+        let notice = {
+            let state = self.ivars().borrow();
+            let visible = state.showing == Showing::Notice && state.notice_shown;
+            state.notice.clone().filter(|_| !visible)
+        };
+        if let Some((heading, text)) = notice {
+            self.notice(heading, &text, true);
+            self.ivars().borrow_mut().notice_shown = true;
+        }
+        let (offer, restart) = {
+            let state = self.ivars().borrow();
+            let free = state.showing == Showing::Nothing && state.offer.is_some() && now() >= paused_until();
+            let restart = match state.restart {
+                Restart::No => false,
+                Restart::At(at) => now() >= at,
+                Restart::AfterNotice => state.notice.is_none(),
+            };
+            (state.offer.clone().filter(|_| free), restart)
+        };
+        if let Some(version) = offer {
+            self.present(
+                Showing::Offer,
+                "Update available",
+                &format!("Clipboard Guard {version} is ready. You have {}.", update::CURRENT),
+                &[("Update now", sel!(installUpdate:)), ("Later", sel!(later:))],
+            );
+        }
+        if restart {
+            // launchd starts the program on disk again.
+            std::process::exit(0);
+        }
+    }
+
+    fn notice(&self, heading: &str, body: &str, button: bool) {
+        let buttons: &[(&str, Sel)] = if button { &[("OK", sel!(keep:))] } else { &[] };
+        self.present(Showing::Notice, heading, body, buttons);
     }
 
     fn show(&self, alert: &Alert, from_switch: bool) {
         if now() < paused_until() {
             return;
         }
-        self.close_panel();
         count_alert(alert.rules.iter().copied());
-        let mtm = self.mtm();
-
         let heading = if alert.high {
             "⚠️ Secret on the clipboard"
         } else if alert.rules.is_empty() {
@@ -209,32 +390,64 @@ impl Watcher {
         } else {
             "Personal data on the clipboard"
         };
-        let title = NSTextField::labelWithString(&NSString::from_str(heading), mtm);
-        title.setFont(Some(&NSFont::boldSystemFontOfSize(14.0)));
         let mut lines = alert.lines.clone();
         if alert.partial {
             lines.push("Large clipboard: only the first 1 MB was scanned.".into());
         }
-        let body = NSTextField::wrappingLabelWithString(&NSString::from_str(&lines.join("\n")), mtm);
-        body.setPreferredMaxLayoutWidth(320.0);
+        self.present(
+            Showing::Warning,
+            heading,
+            &lines.join("\n"),
+            &[("Clear clipboard", sel!(clear:)), ("Keep", sel!(keep:))],
+        );
+        self.ivars().borrow_mut().panel_from_switch = from_switch;
+    }
+
+    /// Shows a panel in the middle of the screen without taking keyboard focus.
+    fn present(&self, showing: Showing, heading: &str, body: &str, buttons: &[(&str, Sel)]) {
+        self.close_panel();
+        let mtm = self.mtm();
+        let title = NSTextField::labelWithString(&NSString::from_str(heading), mtm);
+        title.setFont(Some(&NSFont::boldSystemFontOfSize(16.0)));
+        let text = NSTextField::wrappingLabelWithString(&NSString::from_str(body), mtm);
+        text.setPreferredMaxLayoutWidth(WIDTH - 120.0);
 
         let target: &AnyObject = self;
-        // SAFETY: both selectors are defined on this object with one sender argument.
-        let buttons = unsafe {
-            [
-                NSButton::buttonWithTitle_target_action(&NSString::from_str("Clear clipboard"), Some(target), Some(sel!(clear:)), mtm),
-                NSButton::buttonWithTitle_target_action(&NSString::from_str("Keep"), Some(target), Some(sel!(keep:)), mtm),
-            ]
-        };
-        let button_views: [&NSView; 2] = [&buttons[0], &buttons[1]];
+        let buttons: Vec<Retained<NSButton>> = buttons
+            .iter()
+            // SAFETY: every selector passed in is defined on this object with one sender argument.
+            .map(|(label, action)| unsafe {
+                NSButton::buttonWithTitle_target_action(&NSString::from_str(label), Some(target), Some(*action), mtm)
+            })
+            .collect();
+        let button_views: Vec<&NSView> = buttons.iter().map(|b| -> &NSView { b }).collect();
         let row = NSStackView::stackViewWithViews(&NSArray::from_slice(&button_views), mtm);
-        let views: [&NSView; 3] = [&title, &body, &row];
-        let stack = NSStackView::stackViewWithViews(&NSArray::from_slice(&views), mtm);
+
+        let views: [&NSView; 3] = [&title, &text, &row];
+        let column = NSStackView::stackViewWithViews(&NSArray::from_slice(&views), mtm);
+        column.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
+        column.setAlignment(NSLayoutAttribute::Leading);
+        column.setSpacing(10.0);
+
+        let icon = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(ICON)).map(|image| {
+            image.setSize(NSSize::new(64.0, 64.0));
+            NSImageView::imageViewWithImage(&image, mtm)
+        });
+        let mut parts: Vec<&NSView> = Vec::new();
+        if let Some(icon) = &icon {
+            parts.push(icon);
+        }
+        parts.push(&column);
+        let across = NSStackView::stackViewWithViews(&NSArray::from_slice(&parts), mtm);
+        across.setAlignment(NSLayoutAttribute::Top);
+        across.setSpacing(16.0);
+        // A vertical outer stack, so the top and bottom margins count towards the height.
+        let framed: [&NSView; 1] = [&across];
+        let stack = NSStackView::stackViewWithViews(&NSArray::from_slice(&framed), mtm);
         stack.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
         stack.setAlignment(NSLayoutAttribute::Leading);
-        stack.setSpacing(10.0);
-        stack.setEdgeInsets(NSEdgeInsets { top: 14.0, left: 16.0, bottom: 14.0, right: 16.0 });
-        stack.widthAnchor().constraintEqualToConstant(352.0).setActive(true);
+        stack.setEdgeInsets(NSEdgeInsets { top: 18.0, left: 18.0, bottom: 18.0, right: 18.0 });
+        stack.widthAnchor().constraintEqualToConstant(WIDTH).setActive(true);
 
         let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
             NSPanel::alloc(mtm),
@@ -245,7 +458,7 @@ impl Watcher {
         );
         // SAFETY: Retained owns the panel, so closing must not release it too.
         unsafe { panel.setReleasedWhenClosed(false) };
-        panel.setTitle(&NSString::from_str("Clipboard Guard"));
+        panel.setTitle(&NSString::from_str("Clipboard Guard  (esc to close)"));
         panel.setLevel(NSFloatingWindowLevel);
         panel.setHidesOnDeactivate(false);
         panel.setCollectionBehavior(
@@ -253,17 +466,20 @@ impl Watcher {
         );
         panel.setContentView(Some(&stack));
         panel.setContentSize(stack.fittingSize());
+        // The main screen is the one you are typing on.
         if let Some(screen) = NSScreen::mainScreen(mtm) {
-            let area = screen.visibleFrame();
-            panel.setFrameTopLeftPoint(NSPoint::new(
-                area.origin.x + area.size.width - panel.frame().size.width - 16.0,
-                area.origin.y + area.size.height - 16.0,
+            let (area, size) = (screen.visibleFrame(), panel.frame().size);
+            panel.setFrameOrigin(NSPoint::new(
+                area.origin.x + (area.size.width - size.width) / 2.0,
+                area.origin.y + (area.size.height - size.height) / 2.0,
             ));
         }
         panel.orderFrontRegardless();
+        let escape = if self.ivars().borrow().escape_works { EscapeKey::register(self) } else { None };
         let mut state = self.ivars().borrow_mut();
         state.panel = Some(panel);
-        state.panel_from_switch = from_switch;
+        state.showing = showing;
+        state.escape = escape;
     }
 }
 
@@ -272,6 +488,14 @@ pub fn run() {
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     let watcher = Watcher::new(mtm);
+    {
+        let mut state = watcher.ivars().borrow_mut();
+        state.updates = Some(channel());
+        // Shortly after start, then daily.
+        state.next_check = now() + 30.0;
+    }
+    let escape_works = crate::hotkey::handle_presses(&watcher);
+    watcher.ivars().borrow_mut().escape_works = escape_works;
     watcher.check(false);
     // SAFETY: the selectors exist on Watcher, which outlives the run loop.
     unsafe {

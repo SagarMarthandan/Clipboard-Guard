@@ -87,6 +87,15 @@ pub fn pause(seconds: f64) -> io::Result<()> {
     write("pause.json", &json!(now() + seconds))
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn update_checks_enabled() -> bool {
+    read("update.json").and_then(|v| v["check"].as_bool()).unwrap_or(true)
+}
+
+pub fn set_update_checks(enabled: bool) -> io::Result<()> {
+    write("update.json", &json!({"check": enabled}))
+}
+
 /// Alert counts by rule, for tuning noisy rules.
 pub fn counts() -> BTreeMap<String, u64> {
     read("counts.json")

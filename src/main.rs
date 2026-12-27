@@ -4,6 +4,9 @@ mod parse;
 mod redact;
 mod rules;
 mod state;
+mod update;
+#[cfg(target_os = "macos")]
+mod hotkey;
 #[cfg(target_os = "macos")]
 mod watch;
 
@@ -16,6 +19,8 @@ const USAGE: &str = "usage: clipboard-guard <command>
                         (no names: every harness found on this machine)
   uninstall [name...]   remove them again (no names: everything)
   status                show what is set up
+  update [--check]      install the latest release (--check: only look)
+  update on|off         turn the watcher's daily update check on or off
   pause 10m             silence the clipboard warning (s, m, h; 0 resumes)
   allow                 stop flagging your own email or phone number
   counts                clipboard alerts shown, by rule
@@ -87,6 +92,33 @@ fn read_hidden(prompt: &str) -> String {
     line.trim().to_string()
 }
 
+fn run_update(option: Option<&str>) {
+    if let Some(switch @ ("on" | "off")) = option {
+        state::set_update_checks(switch == "on").unwrap_or_else(|e| fail(&format!("could not save: {e}")));
+        println!("daily update check {switch}");
+        return;
+    }
+    if !matches!(option, None | Some("--check")) {
+        fail(USAGE);
+    }
+    let version = update::available().unwrap_or_else(|e| fail(&e));
+    let Some(version) = version else {
+        println!("clipboard-guard {} is up to date", update::CURRENT);
+        return;
+    };
+    if option.is_some() {
+        println!("clipboard-guard {version} is available; you have {}", update::CURRENT);
+        return;
+    }
+    let exe = update::download(&version).unwrap_or_else(|e| fail(&e));
+    println!("updated to {version}. Restart open pi, omp and Claude Code sessions.");
+    match update::refresh(&exe, true) {
+        Ok(true) => println!("{}", update::CODEX_NOTE),
+        Ok(false) => {}
+        Err(e) => fail(&format!("setup failed: {e}\nThen run `clipboard-guard install <name>` for what failed.")),
+    }
+}
+
 fn main() {
     // A panic message can quote the text being scanned, and the watcher's output goes to a log.
     std::panic::set_hook(Box::new(|info| {
@@ -126,6 +158,7 @@ fn main() {
         Some("install") => install::run(&rest, true),
         Some("uninstall") => install::run(&rest, false),
         Some("status") => install::status(),
+        Some("update") => run_update(rest.first().copied()),
         Some("pause") => {
             let Some(text) = rest.first() else { fail(USAGE) };
             let (number, unit) = match text.chars().last() {
