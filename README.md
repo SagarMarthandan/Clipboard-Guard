@@ -96,11 +96,11 @@ Measured on macOS 27, Apple silicon.
 
 | | |
 |---|---|
-| Clipboard watcher memory | About 9 MB after starting and 17 MB after showing warnings (20 MB peak), as shown in Activity Monitor |
+| Clipboard watcher memory | About 11 MB after starting and about 20 MB after using the menu or showing warnings, as shown in Activity Monitor |
 | Clipboard watcher CPU | 0% when idle; about 1 second of CPU time per hour |
 | One harness check | About 11 MB for about 10 ms, then the process exits |
 | Scanning 1 MB of text | About 15 ms |
-| Program on disk | About 1.9 MB |
+| Program on disk | About 1.9 MB (about 4 MB on Linux, which includes the tray) |
 
 The watcher checks every 0.4 seconds whether the clipboard changed, and reads it only when it did. `ps` shows a larger number (about 70 MB) because it counts system libraries shared with other apps.
 
@@ -115,7 +115,7 @@ A tool that reads your clipboard in the background should be easy to check.
 | Starts only `launchctl`, `curl`, `tar` and itself | Search `src/` for `Command::new` |
 | Runs as your user. No administrator rights, no Accessibility permission | `src/install.rs` |
 | Clipboard text is never saved or logged. Stored: alert counts, the pause time, an empty marker file, the update on/off switch, the tray's process number (Linux), and salted hashes of values you allow | Look in `~/.config/clipboard-guard` and `~/Library/Logs/clipboard-guard.log` |
-| Small dependency set, locked to exact versions | `Cargo.toml`, `Cargo.lock` |
+| Small dependency set, locked to exact versions (the Linux tray adds a D-Bus library and its dependencies) | `Cargo.toml`, `Cargo.lock` |
 
 The panel shows the first four and last two characters of most findings, so you can tell which one it is. Passwords and private keys show nothing.
 

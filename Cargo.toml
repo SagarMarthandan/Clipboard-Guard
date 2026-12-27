@@ -22,7 +22,7 @@ objc2-app-kit = "0.3"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # StatusNotifierItem over D-Bus, in Rust: nothing to link, so static builds keep working.
-ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
+ksni = { version = "0.4", default-features = false, features = ["blocking", "zruntime"] }
 
 [profile.release]
 lto = true

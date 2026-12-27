@@ -456,8 +456,14 @@ impl Watcher {
             );
         }
         if restart {
-            // launchd starts the program on disk again.
-            std::process::exit(0);
+            // Become the program now on disk. This works under launchd and from a terminal.
+            if let Ok(exe) = std::env::current_exe() {
+                use std::os::unix::process::CommandExt;
+                let error = std::process::Command::new(exe).arg("watch").exec();
+                eprintln!("could not restart: {error}");
+            }
+            // Under launchd this starts the program again, for example after `brew upgrade`.
+            std::process::exit(1);
         }
     }
 

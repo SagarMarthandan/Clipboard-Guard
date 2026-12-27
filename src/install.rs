@@ -314,7 +314,11 @@ fn graphical_session() -> bool {
 fn watcher(install: bool) -> io::Result<String> {
     use std::os::unix::process::CommandExt;
     let path = login_item();
-    crate::tray::stop();
+    // Without a display (ssh) a new tray could not start, so leave the running one alone. It
+    // notices the new program within a day.
+    if !install || graphical_session() {
+        crate::tray::stop();
+    }
     if !install {
         file(&path, None)?;
         return Ok(path.display().to_string());
@@ -330,13 +334,17 @@ fn watcher(install: bool) -> io::Result<String> {
         return Ok(format!("{}\n  The tray icon starts at your next desktop login.", path.display()));
     }
     // Its own process group, so closing this terminal does not stop it.
-    std::process::Command::new(&program)
+    let mut child = std::process::Command::new(&program)
         .arg("watch")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .process_group(0)
         .spawn()?;
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    if child.try_wait()?.is_some() {
+        return Err(io::Error::other("the tray icon stopped at once; run `clipboard-guard watch` to see why"));
+    }
     Ok(format!("{}\n  Tray icon started. GNOME needs the AppIndicator extension to show it.", path.display()))
 }
 
