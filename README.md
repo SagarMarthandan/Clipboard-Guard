@@ -18,9 +18,6 @@ cargo install --git https://github.com/SagarMarthandan/Clipboard-Guard
 # Homebrew (builds from source)
 brew tap SagarMarthandan/clipboard-guard https://github.com/SagarMarthandan/Clipboard-Guard
 brew install --HEAD clipboard-guard
-
-# npm
-npm install -g clipboard-guard
 ```
 
 Then set up your harnesses:
