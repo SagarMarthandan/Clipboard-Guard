@@ -1,15 +1,19 @@
 //! macOS clipboard warning: a panel in the middle of the screen on copy and on switching to a
-//! harness app. It also offers updates.
+//! harness app. It also offers updates and has the menu bar icon.
 use crate::hotkey::EscapeKey;
+use crate::install;
+use crate::menubar::MenuBar;
 use crate::rules::{scan, Level};
-use crate::state::{count_alert, now, paused_until, update_checks_enabled, Allowlist};
+use crate::state::{
+    count_alert, now, pause, paused_until, set_update_checks, update_checks_enabled, Allowlist,
+};
 use crate::update;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{define_class, msg_send, sel, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSButton, NSFloatingWindowLevel, NSFont,
-    NSImage, NSImageView, NSLayoutAttribute, NSPanel, NSPasteboard, NSPasteboardTypeString, NSRunningApplication, NSScreen, NSStackView,
+    NSImage, NSImageView, NSLayoutAttribute, NSMenu, NSMenuDelegate, NSMenuItem, NSPanel, NSPasteboard, NSPasteboardTypeString, NSRunningApplication, NSScreen, NSStackView,
     NSTextField, NSUserInterfaceLayoutOrientation, NSView, NSWindowCollectionBehavior, NSWindowStyleMask,
     NSWorkspace, NSWorkspaceApplicationKey, NSWorkspaceDidActivateApplicationNotification,
 };
@@ -55,6 +59,8 @@ enum Showing {
 enum Update {
     Available(Option<String>),
     CheckFailed,
+    /// The answer to "Check for Updates" in the menu.
+    Checked(Result<Option<String>, String>),
     /// Ok once the program was replaced; inside, whether setup worked and Codex's hooks changed.
     Installed(Result<Result<bool, String>, String>),
     /// Something else replaced the program on disk.
@@ -89,6 +95,9 @@ pub struct State {
     notice_shown: bool,
     restart: Restart,
     escape_works: bool,
+    menu_bar: Option<MenuBar>,
+    /// The offer was asked for in the menu, so a pause does not hold it back.
+    asked: bool,
 }
 
 /// "AKIA…7Q". Short values show nothing at all.
@@ -155,11 +164,22 @@ define_class!(
 
     unsafe impl NSObjectProtocol for Watcher {}
 
+    unsafe impl NSMenuDelegate for Watcher {
+        // Filled each time it opens, so the pause, counts and switches are current.
+        #[unsafe(method(menuNeedsUpdate:))]
+        fn menu_needs_update(&self, menu: &NSMenu) {
+            crate::menubar::fill(menu, self);
+        }
+    }
+
     impl Watcher {
         #[unsafe(method(tick:))]
         fn tick(&self, _timer: &NSTimer) {
             self.check(true);
             self.poll_updates();
+            if let Some(menu_bar) = &self.ivars().borrow().menu_bar {
+                menu_bar.set_paused(now() < paused_until());
+            }
         }
 
         #[unsafe(method(appActivated:))]
@@ -204,6 +224,53 @@ define_class!(
         #[unsafe(method(later:))]
         fn later(&self, _sender: &AnyObject) {
             self.dismiss();
+        }
+
+        /// The menu item's tag holds the seconds; 0 means until resumed.
+        #[unsafe(method(pauseFor:))]
+        fn pause_for(&self, sender: &NSMenuItem) {
+            let seconds = match sender.tag() {
+                0 => crate::state::PAUSE_FOREVER,
+                tag => tag as f64,
+            };
+            if let Err(error) = pause(seconds) {
+                self.notice("Could not pause", &error.to_string(), true);
+            } else if self.ivars().borrow().showing == Showing::Warning {
+                self.close_panel();
+            }
+        }
+
+        #[unsafe(method(resume:))]
+        fn resume(&self, _sender: &AnyObject) {
+            if let Err(error) = pause(0.0) {
+                self.notice("Could not resume", &error.to_string(), true);
+            }
+        }
+
+        #[unsafe(method(checkForUpdates:))]
+        fn check_for_updates(&self, _sender: &AnyObject) {
+            let sender = {
+                let state = self.ivars().borrow();
+                let Some((sender, _)) = state.updates.as_ref().filter(|_| !state.installing) else { return };
+                sender.clone()
+            };
+            std::thread::spawn(move || {
+                let _ = sender.send(Update::Checked(update::available()));
+            });
+        }
+
+        #[unsafe(method(toggleDailyCheck:))]
+        fn toggle_daily_check(&self, _sender: &AnyObject) {
+            if let Err(error) = set_update_checks(!update_checks_enabled()) {
+                self.notice("Could not save the setting", &error.to_string(), true);
+            }
+        }
+
+        #[unsafe(method(quit:))]
+        fn quit(&self, _sender: &AnyObject) {
+            // launchd would start it again after a plain exit.
+            install::stop_watcher();
+            std::process::exit(0);
         }
 
         #[unsafe(method(installUpdate:))]
@@ -272,7 +339,10 @@ impl Watcher {
             let mut state = self.ivars().borrow_mut();
             match state.showing {
                 Showing::Warning if state.panel_from_switch => state.silenced = true,
-                Showing::Offer => state.offer = None,
+                Showing::Offer => {
+                    state.offer = None;
+                    state.asked = false;
+                }
                 Showing::Notice if state.notice_shown => state.notice = None,
                 _ => {}
             }
@@ -311,6 +381,18 @@ impl Watcher {
             match message {
                 Update::Available(version) => state.offer = version,
                 Update::CheckFailed => state.next_check = now() + 3600.0,
+                Update::Checked(Ok(Some(version))) => {
+                    state.offer = Some(version);
+                    state.asked = true;
+                }
+                Update::Checked(result) => {
+                    let (heading, text) = match result {
+                        Ok(_) => ("Up to date", format!("Clipboard Guard {} is the latest version.", update::CURRENT)),
+                        Err(error) => ("Could not check for updates", error),
+                    };
+                    state.notice = Some((heading, text));
+                    state.notice_shown = false;
+                }
                 Update::Stale if matches!(state.restart, Restart::No) => state.restart = Restart::At(now()),
                 Update::Stale => {}
                 Update::Installed(result) => {
@@ -351,7 +433,8 @@ impl Watcher {
         }
         let (offer, restart) = {
             let state = self.ivars().borrow();
-            let free = state.showing == Showing::Nothing && state.offer.is_some() && now() >= paused_until();
+            let free = state.showing == Showing::Nothing && state.offer.is_some()
+                && (state.asked || now() >= paused_until());
             let restart = match state.restart {
                 Restart::No => false,
                 Restart::At(at) => now() >= at,
@@ -493,6 +576,7 @@ pub fn run() {
         state.updates = Some(channel());
         // Shortly after start, then daily.
         state.next_check = now() + 30.0;
+        state.menu_bar = MenuBar::new(&watcher);
     }
     let escape_works = crate::hotkey::handle_presses(&watcher);
     watcher.ivars().borrow_mut().escape_works = escape_works;

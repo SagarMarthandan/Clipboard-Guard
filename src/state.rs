@@ -78,6 +78,22 @@ pub fn now() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
 }
 
+/// How long "until resumed" lasts. Infinity cannot be stored as JSON.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub const PAUSE_FOREVER: f64 = 100.0 * 365.0 * 86_400.0;
+
+/// What the menu says about the clipboard warning, `left` seconds before a pause ends.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn pause_status(left: f64) -> String {
+    let minutes = (left / 60.0).ceil() as u64;
+    match () {
+        _ if left <= 0.0 => "Watching the clipboard".into(),
+        _ if left > 86_400.0 => "Warnings paused".into(),
+        _ if minutes < 60 => format!("Warnings paused for {minutes} min"),
+        _ => format!("Warnings paused for {} h {} min", minutes / 60, minutes % 60),
+    }
+}
+
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn paused_until() -> f64 {
     read("pause.json").and_then(|v| v.as_f64()).unwrap_or(0.0)
@@ -110,4 +126,17 @@ pub fn count_alert<'a>(rules: impl IntoIterator<Item = &'a str>) {
         *all.entry(rule.to_string()).or_default() += 1;
     }
     let _ = write("counts.json", &json!(all));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pause_status_reads_well() {
+        assert_eq!(pause_status(-5.0), "Watching the clipboard");
+        assert_eq!(pause_status(599.0), "Warnings paused for 10 min");
+        assert_eq!(pause_status(3600.0), "Warnings paused for 1 h 0 min");
+        assert_eq!(pause_status(PAUSE_FOREVER), "Warnings paused");
+    }
 }
