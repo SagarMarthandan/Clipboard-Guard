@@ -246,11 +246,11 @@ fn rules() -> &'static [Rule] {
             // Secrets given without "=" or ":". They have to look random, so that "$TOKEN" and
             // "<password>" pass.
             rule("docker-auth", "registry login", High, &["auth"],
-                r#"(?:"_?auth"[ \t\r\n]*:[ \t\r\n]*"|\A_?auth=|_auth[ \t]*=[ \t]*"?)([A-Za-z0-9+/]{16,}={0,2})"#)
+                r#"(?:"_?auth"[ \t\r\n]*:[ \t\r\n]*"|\A_?auth=|_auth[ \t]*=[ \t]*["']?)([A-Za-z0-9+/]{16,}={0,2})"#)
                 .group(1)
                 .accept(|_, m, start, end| is_login(&m[1]).then_some(end - start)),
             rule("session-cookie", "session cookie", High, &[],
-                r"(?i)(?:sess(?:ion)?(?:[_-]?(?:id|token))?|sid|auth|jwt)=([A-Za-z0-9%._~+/=-]{16,})")
+                r#"(?i)(?:sess(?:ion)?(?:[_-]?(?:id|token))?|sid|auth|jwt)="?([A-Za-z0-9%._~+/=-]{16,})"#)
                 .group(1)
                 .accept(|text, m, start, end| {
                     if !is_random(&text[start..end]) {
@@ -261,7 +261,9 @@ fn rules() -> &'static [Rule] {
                     let line = before.rsplit('\n').next().unwrap_or_default();
                     let header = ["cookie:", "cookie\":", "cookie':", "--cookie"].iter().any(|h| line.contains(h))
                         || line.starts_with("cookie=") || line.starts_with("set-cookie=")
-                        || (line.contains(" -b ") && before.contains("curl"));
+                        || (before.contains("curl")
+                            // -b, also combined as in -sb.
+                            && line.split(' ').any(|w| w.len() < 8 && w.starts_with('-') && !w.starts_with("--") && w.ends_with('b')));
                     header.then_some(end - start)
                 }),
             rule("url-password", "URL with a password", High, &["://"],
@@ -372,9 +374,9 @@ fn rules() -> &'static [Rule] {
         }
         // `curl -u user:X`, with the whole pair or only the password quoted, or bare.
         for pair in [
-            r#"(?:"[^\s"':]{1,64}:|[^\s"':]{1,64}:")((?:\\.|[^"\\\r\n]){16,})""#,
-            r#"(?:'[^\s"':]{1,64}:|[^\s"':]{1,64}:')([^'\r\n]{16,})'"#,
-            r#"[^\s"':]{1,64}:([^\s"']{16,})"#,
+            r#"(?:"[^\s"':]{0,64}:|[^\s"':]{0,64}:")((?:\\.|[^"\\\r\n]){16,})""#,
+            r#"(?:'[^\s"':]{0,64}:|[^\s"':]{0,64}:')([^'\r\n]{16,})'"#,
+            r#"[^\s"':]{0,64}:([^\s"']{16,})"#,
         ] {
             let pattern = format!(r#"[ \t\n](?:-[A-Za-z]*u|--user)[ \t=]*{pair}"#);
             all.push(
@@ -747,6 +749,14 @@ mod tests {
             (format!("curl -u admin:'{key}\"tail' h"), "curl -u admin:'*' h".into()),
             (format!("x --password \"{key}\\\"tail\""), "x --password \"*\"".into()),
             (format!("[\"--api-key\", \"{key}\"]"), "[\"--api-key\", \"*\"]".into()),
+        ] {
+            assert_eq!(redacted(&text), expected, "{text}");
+        }
+        for (text, expected) in [
+            (format!("Set-Cookie: session=\"{key}\""), "Set-Cookie: session=\"*\""),
+            (format!("curl -u :{key} https://h"), "curl -u :* https://h"),
+            (format!("curl -sb \"session={key}\" h"), "curl -sb \"session=*\" h"),
+            (format!("_auth='{login}'"), "_auth='*'"),
         ] {
             assert_eq!(redacted(&text), expected, "{text}");
         }

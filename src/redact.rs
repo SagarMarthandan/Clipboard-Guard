@@ -73,7 +73,10 @@ fn named(name: &str, separator: char, value: &str, allow: &Allowlist, found: &mu
     for finding in scan(&joined, allow).into_iter().rev() {
         if finding.level == Level::High && finding.start >= offset {
             found.high.insert(finding.name);
-            out.replace_range(finding.start - offset..finding.end - offset, &marker(finding.name));
+            // Here the whole string is the value, so ";" or a space does not end a password.
+            let whole = finding.start == offset && ["secret-value", "cli-secret"].contains(&finding.rule);
+            let end = if whole { joined.len() } else { finding.end };
+            out.replace_range(finding.start - offset..end - offset, &marker(finding.name));
             changed = true;
         }
     }

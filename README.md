@@ -147,7 +147,7 @@ Measured on macOS 27, Apple silicon.
 | Clipboard watcher memory | About 11 MB after starting and about 20 MB after using the menu or showing warnings, as shown in Activity Monitor |
 | Clipboard watcher CPU | 0% when idle; about 1 second of CPU time per hour |
 | One harness check | About 11 MB for about 10 ms, then the process exits |
-| Scanning 1 MB of text | About 20 ms |
+| Scanning 1 MB of text | About 30 ms |
 | Program on disk | About 2 MB (about 4 MB for the macOS app, which holds both processor types, and about 4 MB on Linux) |
 
 The watcher checks every 0.4 seconds whether the clipboard changed, and reads it only when it did. `ps` shows a larger number (about 70 MB) because it counts system libraries shared with other apps.

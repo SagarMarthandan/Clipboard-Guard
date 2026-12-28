@@ -314,6 +314,12 @@ class Structured(unittest.TestCase):
         self.assertNotIn(key, out.stdout.decode())
         self.assertIn("--api-key", out.stdout.decode())
 
+    def test_nothing_of_a_whole_value_is_left(self):
+        password = j("Zq8Lm2Np5Rs7Tv9W", ";x3Yb |Qq")
+        value = {"password": password, "args": ["--password", password]}
+        out = subprocess.run([BINARY, "redact"], input=json.dumps(value).encode(), capture_output=True, check=True, env=ENV)
+        self.assertNotIn("x3Yb", out.stdout.decode())
+
 
 class Switch(unittest.TestCase):
     """The "Protect AI Tools" switch, which only the menu writes."""
