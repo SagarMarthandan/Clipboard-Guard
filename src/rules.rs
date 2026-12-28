@@ -167,8 +167,8 @@ fn rules() -> &'static [Rule] {
             rule("github-token", "GitHub token", High, &["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"],
                 r"(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})").token(),
             rule("gitlab-token", "GitLab token", High, &["glpat-"], r"glpat-[A-Za-z0-9_-]{20,}").token(),
-            rule("slack-token", "Slack token or webhook", High, &["xox", "hooks.slack.com"],
-                r"xox[abposr]-[A-Za-z0-9-]{10,}|hooks\.slack\.com/services/T[A-Z0-9]+/B[A-Z0-9]+/[A-Za-z0-9]{20,}").token(),
+            rule("slack-token", "Slack token or webhook", High, &["xox", "xapp-", "hooks.slack.com"],
+                r"xox[abposr]-[A-Za-z0-9-]{10,}|xapp-[0-9]-[A-Z0-9]+-[0-9]+-[a-z0-9]{20,}|hooks\.slack\.com/services/T[A-Z0-9]+/B[A-Z0-9]+/[A-Za-z0-9]{20,}").token(),
             rule("stripe-key", "Stripe key", High, &["sk_", "rk_", "whsec_"],
                 r"(?:(?:sk|rk)_(?:live|test)_|whsec_)[A-Za-z0-9]{16,}").token(),
             rule("anthropic-key", "Anthropic key", High, &["sk-ant-"], r"sk-ant-[A-Za-z0-9_-]{20,}").token(),
@@ -203,6 +203,37 @@ fn rules() -> &'static [Rule] {
                 r#"(?i)authorization["']?[ \t]*[:=][ \t]*["']?(?:bearer|basic|token|apikey)[ \t]+([A-Za-z0-9._~+/=-]{16,})"#)
                 .group(1)
                 .accept(|_, m, start, end| is_random(&m[1]).then_some(end - start)),
+            // Shapes checked against gitleaks and TruffleHog, except Tavily and Google refresh tokens.
+            rule("perplexity-key", "Perplexity key", High, &["pplx-"], r"pplx-[A-Za-z0-9]{40,}").token(),
+            rule("tavily-key", "Tavily key", High, &["tvly-"], r"tvly-(?:(?:dev|prod)-)?[A-Za-z0-9_-]{24,}").token(),
+            rule("bedrock-key", "AWS Bedrock key", High, &["ABSK"], r"ABSK[A-Za-z0-9+/]{100,}={0,2}").token(),
+            rule("figma-token", "Figma token", High, &["fig"], r"fig(?:d|p|[uo][rh]?)_[A-Za-z0-9_-]{40,}").token(),
+            rule("airtable-token", "Airtable token", High, &["pat"], r"pat[A-Za-z0-9]{14}\.[a-f0-9]{64}(?-u:\b)").token(),
+            rule("atlassian-token", "Atlassian token", High, &["ATATT3", "ATCTT3"], r"AT[AC]TT3[A-Za-z0-9+/=_-]{40,}").token(),
+            rule("docker-token", "Docker token", High, &["dckr_"], r"dckr_(?:pat|oat)_[A-Za-z0-9_-]{27,}").token(),
+            rule("vault-token", "Vault token", High, &["hvs.", "hvb."], r"hv[sb]\.[A-Za-z0-9_-]{24,}").token(),
+            rule("terraform-token", "Terraform token", High, &[".atlasv1."], r"[A-Za-z0-9]{14}\.atlasv1\.[A-Za-z0-9=_-]{60,}").token(),
+            rule("pulumi-token", "Pulumi token", High, &["pul-"], r"pul-[a-f0-9]{40}(?-u:\b)").token(),
+            rule("planetscale-token", "PlanetScale token", High, &["pscale_"], r"pscale_(?:tkn|pw|oauth)_[A-Za-z0-9=_.-]{32,}").token(),
+            rule("netlify-token", "Netlify token", High, &["nfp_"], r"nfp_[A-Za-z0-9_]{36,}").token(),
+            rule("age-key", "age secret key", High, &["AGE-SECRET-KEY-1"], r"AGE-SECRET-KEY-1[A-Z0-9]{58}").token(),
+            rule("sentry-token", "Sentry token", High, &["sntry"],
+                r"sntrys_eyJ[A-Za-z0-9+/=_]{40,}|sntryu_[a-f0-9]{64}(?-u:\b)").token(),
+            rule("newrelic-key", "New Relic key", High, &["NRAK-"], r"NRAK-[A-Za-z0-9]{27}(?-u:\b)").token(),
+            rule("resend-key", "Resend key", High, &["re_"], r"re_[A-Za-z0-9]{8}_[A-Za-z0-9]{24}(?-u:\b)").token(),
+            // "EAAA" also turns up inside encoded data, so the rest has to look random.
+            rule("square-token", "Square token", High, &["EAAA", "sq0atp-"], r"(?:EAAA|sq0atp-)([A-Za-z0-9_-]{22,})")
+                .token()
+                .accept(|_, m, start, end| {
+                    let exact = !m[0].starts_with("EAAA") || m[1].len() == 60;
+                    (exact && is_random(&m[1])).then_some(end - start)
+                }),
+            // After a hyphen these are usually part of a longer name, such as "cache-key-<hash>".
+            rule("mailgun-key", "Mailgun key", High, &["key-"], r"key-[a-f0-9]{32}(?-u:\b)")
+                .token()
+                .accept(|text, _, start, end| (prev(text, start) != Some('-')).then_some(end - start)),
+            rule("mailchimp-key", "Mailchimp key", High, &["-us"], r"[a-f0-9]{32}-us[0-9]{1,2}(?-u:\b)").token(),
+            rule("google-refresh-token", "Google refresh token", High, &["1//0"], r"1//0[A-Za-z0-9_-]{40,}").token(),
             rule("url-password", "URL with a password", High, &["://"],
                 r#"[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@'"]*:([^/\s'"?#]+|[^/\s'"@]+)@"#)
                 .group(1)

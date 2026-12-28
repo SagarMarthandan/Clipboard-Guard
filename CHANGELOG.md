@@ -2,6 +2,16 @@
 
 All notable changes to Clipboard Guard, newest first. Versions follow [semantic versioning](https://semver.org).
 
+## [2.2.0] - Unreleased
+
+### Added
+
+- Keys and tokens from Perplexity, Tavily, AWS Bedrock, Figma, Airtable, Atlassian, Docker, Vault, Terraform, Pulumi, PlanetScale, Netlify, age, Sentry, New Relic, Resend, Square, Mailgun and Mailchimp, Slack app tokens and Google refresh tokens.
+
+### Fixed
+
+- macOS: the menu bar icon disappeared after an update from inside the app.
+
 ## [2.1.1] - 2026-12-27
 
 Fixes review findings that were meant to be part of 2.1.0 but were left out of it. **Update from 2.1.0.**
@@ -111,6 +121,7 @@ First release.
 - `install`, `uninstall`, `status`, `pause`, `allow`, `counts` and `scan` commands.
 - Install script, Cargo and Homebrew installation on macOS and Linux.
 
+[2.2.0]: https://github.com/SagarMarthandan/Clipboard-Guard/releases/tag/v2.2.0
 [2.1.1]: https://github.com/SagarMarthandan/Clipboard-Guard/releases/tag/v2.1.1
 [2.1.0]: https://github.com/SagarMarthandan/Clipboard-Guard/releases/tag/v2.1.0
 [2.0.0]: https://github.com/SagarMarthandan/Clipboard-Guard/releases/tag/v2.0.0

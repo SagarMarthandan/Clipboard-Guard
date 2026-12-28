@@ -33,6 +33,18 @@ def positives():
             "dap" + "i" + pick(32, HEX), str(R.randint(10**8, 10**10 - 1)) + ":AA" + pick(33),
         ]:
             yield "vendor, new", token, "use " + token + " here"
+        B32 = string.ascii_uppercase + string.digits
+        for token in [
+            "pp" + "lx-" + pick(48), "tv" + "ly-" + pick(32), "tv" + "ly-dev-" + pick(32), "AB" + "SK" + pick(128),
+            "fig" + "d_" + pick(40), "pa" + "t" + pick(14) + "." + pick(64, HEX), "ATA" + "TT3" + pick(186),
+            "dck" + "r_pat_" + pick(27), "hv" + "s." + pick(95), pick(14) + ".atlas" + "v1." + pick(67),
+            "pu" + "l-" + pick(40, HEX), "pscale_" + "tkn_" + pick(43), "nf" + "p_" + pick(36),
+            "AGE-SECRET-" + "KEY-1" + pick(58, B32), "sntr" + "ys_eyJpYXQiO" + pick(80) + "_" + pick(43),
+            "NR" + "AK-" + pick(27, B32), "r" + "e_" + pick(8) + "_" + pick(24), "EA" + "AA" + mixed(60),
+            "ke" + "y-" + pick(32, HEX), pick(32, HEX) + "-us" + str(R.randint(1, 21)), "1//" + "0" + pick(99),
+            "xa" + "pp-1-A" + pick(10, B32) + "-" + pick(13, string.digits) + "-" + pick(64, HEX),
+        ]:
+            yield "vendor, 2.2", token, "use " + token + " here"
         hook = "discord.com/api/web" + "hooks/" + pick(18, string.digits) + "/" + pick(68)
         yield "vendor, new", hook, "https://" + hook
         azure = pick(86) + "=="
@@ -55,6 +67,11 @@ def positives():
 def negatives():
     words = ["get", "User", "Token", "from", "Store", "config", "value", "request", "session", "default"]
     for _ in range(40):
+        yield "look-alike prefix", "re_" + "compile_pattern_for_" + pick(8, HEX)
+        yield "look-alike prefix", "cache-key-" + pick(32, HEX)
+        yield "look-alike prefix", "monkey-" + pick(32, HEX)
+        yield "look-alike prefix", "data: " + "EAAA" + "A" * 60
+        yield "look-alike prefix", "fig_width = figure_size; pat.match(x); pul-request hvs.client"
         yield "git hash", "commit " + pick(40, HEX)
         yield "UUID", "request_id: " + str(uuid.UUID(int=R.getrandbits(128)))
         yield "pagination cursor", '"NextToken": "' + mixed(48) + '"'
