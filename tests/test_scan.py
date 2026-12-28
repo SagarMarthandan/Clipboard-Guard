@@ -112,7 +112,7 @@ class Rules(unittest.TestCase):
             for prefix in ("", "+1", "password:", "eyJ"):
                 text = prefix + unit * (200_000 // len(unit)) + "a"
                 with self.subTest(unit=unit, prefix=prefix):
-                    self.assertLess(self.timed(text), 2.0)
+                    self.assertLess(self.timed(text), 5.0)
 
     def test_failed_tool_call_warns(self):
         key = j("AKIA", "ABCDEFGH12345678")

@@ -2,11 +2,17 @@
 
 All notable changes to Clipboard Guard, newest first. Versions follow [semantic versioning](https://semver.org).
 
-## [2.2.0] - Unreleased
+## [2.2.0] - 2026-12-28
+
+### Read before upgrading
+
+- **More is blocked**, see below.
+- Installed with Homebrew or npm? Run `clipboard-guard install` after upgrading, then restart open sessions.
 
 ### Added
 
 - Keys and tokens from Perplexity, Tavily, AWS Bedrock, Figma, Airtable, Atlassian, Docker, Vault, Terraform, Pulumi, PlanetScale, Netlify, age, Sentry, New Relic, Resend, Square, Mailgun and Mailchimp, Slack app tokens and Google refresh tokens.
+- Secrets given without `=` or `:`: random-looking values after `--password`, `--token` and similar flags, in `curl -u` and in session cookies, and Docker registry logins.
 
 ### Fixed
 

@@ -48,6 +48,15 @@ def positives():
             yield "vendor, 2.2", token, "use " + token + " here"
         mailgun = "ke" + "y-" + pick(32, HEX)
         yield "vendor, 2.2", mailgun, "mailgun uses " + mailgun
+        for text in [
+            "docker login --password {} registry", "tool --token '{}'", "tool --api-key {}",
+            "curl -u admin:{} https://host", "curl -s --user deploy:{} https://host",
+            "Cookie: theme=dark; session={}", "Set-Cookie: connect.sid={}; HttpOnly",
+        ]:
+            value = mixed(32)
+            yield "no equals sign", value, text.format(value)
+        login = base64.b64encode(("bot:" + mixed(24)).encode()).decode()
+        yield "no equals sign", login, '{"auths": {"r.io": {"auth": "' + login + '"}}}'
         hook = "discord.com/api/web" + "hooks/" + pick(18, string.digits) + "/" + pick(68)
         yield "vendor, new", hook, "https://" + hook
         azure = pick(86) + "=="
@@ -78,6 +87,15 @@ def negatives():
         yield "look-alike prefix", "GET key-" + pick(32, HEX)
         yield "look-alike prefix", "hvs.setHorizontalScrollBarEnabled(false)"
         yield "look-alike prefix", "nfp_donations_by_region_and_quarter_2024_total"
+        for text in [
+            "mysql -p 3306", "tool --token $SERVICE_TOKEN_V2", 'tool --password "$PW"', "tool --password <password>",
+            "tool --token-file ./secrets/token-2026.json", "tool --token ./config/token-2026.json",
+            'curl -u "$USER:$PASSWORD" https://host', "curl -u admin:password https://host", "curl -u https://host",
+            "Cookie: theme=dark; session=abc", "session=" + mixed(8), "tool --next-token " + mixed(32),
+            '{"auth": "' + base64.b64encode(b"username:password").decode() + '"}', '{"auth": ""}',
+            "userSessionId=getSessionFromStore2(request)", "sessionid=" + mixed(32),
+        ]:
+            yield "look-alike command", text
         yield "git hash", "commit " + pick(40, HEX)
         yield "UUID", "request_id: " + str(uuid.UUID(int=R.getrandbits(128)))
         yield "pagination cursor", '"NextToken": "' + mixed(48) + '"'

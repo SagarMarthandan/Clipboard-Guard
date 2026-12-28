@@ -244,6 +244,31 @@ fn rules() -> &'static [Rule] {
                 }),
             rule("mailchimp-key", "Mailchimp key", High, &["-us"], r"[a-f0-9]{32}-us[0-9]{1,2}(?-u:\b)").token(),
             rule("google-refresh-token", "Google refresh token", High, &["1//0"], r"1//0[A-Za-z0-9_-]{40,}").token(),
+            // Secrets given without "=" or ":". They have to look random, so that "$TOKEN" and
+            // "<password>" pass.
+            rule("curl-password", "password on a curl command", High, &["curl"],
+                r#"\bcurl\b(?:[^\n]|\\\r?\n){0,400}?[ \t\n](?:-[A-Za-z]*u|--user)[ \t=]*["']?[^\s"':]{1,64}:([^\s"']{16,})"#)
+                .group(1)
+                .accept(|_, m, start, end| is_random(&m[1]).then_some(end - start)),
+            rule("docker-auth", "Docker registry login", High, &["auth"],
+                r#"(?:"auth"[ \t\r\n]*:[ \t\r\n]*"|\Aauth=)([A-Za-z0-9+/]{16,}={0,2})"#)
+                .group(1)
+                .accept(|_, m, start, end| is_login(&m[1]).then_some(end - start)),
+            rule("session-cookie", "session cookie", High, &[],
+                r"(?i)(?:sess(?:ion)?(?:[_-]?(?:id|token))?|sid|auth|jwt)=([A-Za-z0-9%._~+/=-]{16,})")
+                .group(1)
+                .accept(|text, m, start, end| {
+                    // Only inside a Cookie header on the same line.
+                    let at = m.get(0)?.start();
+                    let mut from = at.saturating_sub(500);
+                    while !text.is_char_boundary(from) {
+                        from += 1;
+                    }
+                    let line = text[from..at].rsplit('\n').next().unwrap_or_default().to_ascii_lowercase();
+                    let header = ["cookie:", "cookie\":", "cookie':"].iter().any(|h| line.contains(h))
+                        || line.starts_with("cookie=") || line.starts_with("set-cookie=");
+                    (header && is_random(&text[start..end])).then_some(end - start)
+                }),
             rule("url-password", "URL with a password", High, &["://"],
                 r#"[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@'"]*:([^/\s'"?#]+|[^/\s'"@]+)@"#)
                 .group(1)
@@ -338,6 +363,17 @@ fn rules() -> &'static [Rule] {
                 }),
             );
         }
+        // `--password X` and the like, in double quotes, single quotes or bare.
+        for value in [r#""([^"\r\n]{16,})""#, r"'([^'\r\n]{16,})'", r#"([^\s"';|&<>)`]{16,})"#] {
+            let pattern = format!(
+                r#"(?:\A|[\s"'])--(?:password|passwd|token|api-?key|secret|secret-key|client-secret|access-token|auth-token|refresh-token)[ \t]+{value}"#
+            );
+            all.push(
+                rule("cli-secret", "secret on a command line", High, &["--"], &pattern)
+                    .group(1)
+                    .accept(|_, m, start, end| is_random(&m[1]).then_some(end - start)),
+            );
+        }
         all
     })
 }
@@ -364,6 +400,15 @@ fn value_end(text: &str, start: usize) -> usize {
         .char_indices()
         .find(|&(i, c)| c.is_whitespace() || "\"',;".contains(c) || (c == '&' && parameter(&text[start + i + 1..])))
         .map_or(text.len(), |(i, _)| start + i)
+}
+
+/// True for the Base64 of "user:password", as Docker stores a registry login.
+fn is_login(encoded: &str) -> bool {
+    views::decoded(encoded).is_some_and(|login| {
+        login.split_once(':').is_some_and(|(user, password)| {
+            !user.is_empty() && password.len() >= 8 && !login.contains(char::is_whitespace) && !is_url_placeholder(password)
+        })
+    })
 }
 
 /// Bits per character (Shannon).
@@ -640,6 +685,26 @@ mod tests {
             out.replace_range(f.start..f.end, "*");
         }
         out
+    }
+
+    #[test]
+    fn secrets_without_an_equals_sign() {
+        let key = ["Zq8Lm2Np5Rs7", "Tv9Wx3Yb"].concat();
+        let cases = [
+            (format!("deploy --password {key} now"), "deploy --password * now"),
+            (format!("deploy --token \"{key};x y\""), "deploy --token \"*\""),
+            (format!("curl -sSu admin:{key} https://h"), "curl -sSu admin:* https://h"),
+            (format!("curl https://h \\\n  --user admin:{key}"), "curl https://h \\\n  --user admin:*"),
+            (format!("Cookie: theme=dark; session={key}; sid={key}"), "Cookie: theme=dark; session=*; sid=*"),
+            (format!("Set-Cookie: PHPSESSID={key}; Path=/"), "Set-Cookie: PHPSESSID=*; Path=/"),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(redacted(&text), expected, "{text}");
+        }
+        // "bot:" and the key, as in ~/.docker/config.json, also when the JSON was already parsed.
+        let login = ["Ym90OlpxOExtMk5wNVJz", "N1R2OVd4M1li"].concat();
+        assert_eq!(redacted(&format!("{{\"auth\": \"{login}\"}}")), "{\"auth\": \"*\"}");
+        assert_eq!(redacted(&format!("auth={login}")), "auth=*");
     }
 
     #[test]
