@@ -41,10 +41,13 @@ def positives():
             "pu" + "l-" + pick(40, HEX), "pscale_" + "tkn_" + pick(43), "nf" + "p_" + pick(36),
             "AGE-SECRET-" + "KEY-1" + pick(58, B32), "sntr" + "ys_eyJpYXQiO" + pick(80) + "_" + pick(43),
             "NR" + "AK-" + pick(27, B32), "r" + "e_" + pick(8) + "_" + pick(24), "EA" + "AA" + mixed(60),
-            "ke" + "y-" + pick(32, HEX), pick(32, HEX) + "-us" + str(R.randint(1, 21)), "1//" + "0" + pick(99),
+            "sq0" + "csp-" + pick(43), "bedrock-api-" + "key-YmVkcm9jay5hbWF6b25hd3MuY29t" + pick(200),
+            pick(32, HEX) + "-us" + str(R.randint(1, 21)), "1//" + "0" + pick(99),
             "xa" + "pp-1-A" + pick(10, B32) + "-" + pick(13, string.digits) + "-" + pick(64, HEX),
         ]:
             yield "vendor, 2.2", token, "use " + token + " here"
+        mailgun = "ke" + "y-" + pick(32, HEX)
+        yield "vendor, 2.2", mailgun, "mailgun uses " + mailgun
         hook = "discord.com/api/web" + "hooks/" + pick(18, string.digits) + "/" + pick(68)
         yield "vendor, new", hook, "https://" + hook
         azure = pick(86) + "=="
@@ -72,6 +75,9 @@ def negatives():
         yield "look-alike prefix", "monkey-" + pick(32, HEX)
         yield "look-alike prefix", "data: " + "EAAA" + "A" * 60
         yield "look-alike prefix", "fig_width = figure_size; pat.match(x); pul-request hvs.client"
+        yield "look-alike prefix", "GET key-" + pick(32, HEX)
+        yield "look-alike prefix", "hvs.setHorizontalScrollBarEnabled(false)"
+        yield "look-alike prefix", "nfp_donations_by_region_and_quarter_2024_total"
         yield "git hash", "commit " + pick(40, HEX)
         yield "UUID", "request_id: " + str(uuid.UUID(int=R.getrandbits(128)))
         yield "pagination cursor", '"NextToken": "' + mixed(48) + '"'
