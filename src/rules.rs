@@ -238,36 +238,31 @@ fn rules() -> &'static [Rule] {
             // "key-<hash>" is also how caches name things, so Mailgun has to be mentioned nearby.
             rule("mailgun-key", "Mailgun key", High, &["key-"], r"key-[a-f0-9]{32}(?-u:\b)")
                 .token()
-                .accept(|text, _, start, end| {
-                    let before = &text.as_bytes()[start.saturating_sub(80)..start];
-                    before.windows(7).any(|w| w.eq_ignore_ascii_case(b"mailgun")).then_some(end - start)
-                }),
-            rule("mailchimp-key", "Mailchimp key", High, &["-us"], r"[a-f0-9]{32}-us[0-9]{1,2}(?-u:\b)").token(),
+                .accept(|text, _, start, end| mentions(text, start, "mailgun").then_some(end - start)),
+            rule("mailchimp-key", "Mailchimp key", High, &["-us"], r"[a-f0-9]{32}-us[0-9]{1,2}(?-u:\b)")
+                .token()
+                .accept(|text, _, start, end| mentions(text, start, "mailchimp").then_some(end - start)),
             rule("google-refresh-token", "Google refresh token", High, &["1//0"], r"1//0[A-Za-z0-9_-]{40,}").token(),
             // Secrets given without "=" or ":". They have to look random, so that "$TOKEN" and
             // "<password>" pass.
-            rule("curl-password", "password on a curl command", High, &["curl"],
-                r#"\bcurl\b(?:[^\n]|\\\r?\n){0,400}?[ \t\n](?:-[A-Za-z]*u|--user)[ \t=]*["']?[^\s"':]{1,64}:([^\s"']{16,})"#)
-                .group(1)
-                .accept(|_, m, start, end| is_random(&m[1]).then_some(end - start)),
-            rule("docker-auth", "Docker registry login", High, &["auth"],
-                r#"(?:"auth"[ \t\r\n]*:[ \t\r\n]*"|\Aauth=)([A-Za-z0-9+/]{16,}={0,2})"#)
+            rule("docker-auth", "registry login", High, &["auth"],
+                r#"(?:"_?auth"[ \t\r\n]*:[ \t\r\n]*"|\A_?auth=|_auth[ \t]*=[ \t]*"?)([A-Za-z0-9+/]{16,}={0,2})"#)
                 .group(1)
                 .accept(|_, m, start, end| is_login(&m[1]).then_some(end - start)),
             rule("session-cookie", "session cookie", High, &[],
                 r"(?i)(?:sess(?:ion)?(?:[_-]?(?:id|token))?|sid|auth|jwt)=([A-Za-z0-9%._~+/=-]{16,})")
                 .group(1)
                 .accept(|text, m, start, end| {
-                    // Only inside a Cookie header on the same line.
-                    let at = m.get(0)?.start();
-                    let mut from = at.saturating_sub(500);
-                    while !text.is_char_boundary(from) {
-                        from += 1;
+                    if !is_random(&text[start..end]) {
+                        return None;
                     }
-                    let line = text[from..at].rsplit('\n').next().unwrap_or_default().to_ascii_lowercase();
-                    let header = ["cookie:", "cookie\":", "cookie':"].iter().any(|h| line.contains(h))
-                        || line.starts_with("cookie=") || line.starts_with("set-cookie=");
-                    (header && is_random(&text[start..end])).then_some(end - start)
+                    // In a Cookie header on the same line, or given to curl as a cookie.
+                    let before = before(text, m.get(0)?.start(), 8192).to_ascii_lowercase();
+                    let line = before.rsplit('\n').next().unwrap_or_default();
+                    let header = ["cookie:", "cookie\":", "cookie':", "--cookie"].iter().any(|h| line.contains(h))
+                        || line.starts_with("cookie=") || line.starts_with("set-cookie=")
+                        || (line.contains(" -b ") && before.contains("curl"));
+                    header.then_some(end - start)
                 }),
             rule("url-password", "URL with a password", High, &["://"],
                 r#"[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@'"]*:([^/\s'"?#]+|[^/\s'"@]+)@"#)
@@ -363,15 +358,31 @@ fn rules() -> &'static [Rule] {
                 }),
             );
         }
-        // `--password X` and the like, in double quotes, single quotes or bare.
-        for value in [r#""([^"\r\n]{16,})""#, r"'([^'\r\n]{16,})'", r#"([^\s"';|&<>)`]{16,})"#] {
+        // `--password X` and the like, in double quotes, single quotes or bare. Also as two items
+        // of an argument list: "--token", "X".
+        for value in [r#""((?:\\.|[^"\\\r\n]){16,})""#, r"'([^'\r\n]{16,})'", r#"([^\s"';|&<>)`]{16,})"#] {
             let pattern = format!(
-                r#"(?:\A|[\s"'])--(?:password|passwd|token|api-?key|secret|secret-key|client-secret|access-token|auth-token|refresh-token)[ \t]+{value}"#
+                r#"(?:\A|[\s"'])--(?:password|passwd|token|api-?key|secret|secret-key|client-secret|access-token|auth-token|refresh-token)(?:[ \t]+|["'],[ \t\r\n]*){value}"#
             );
             all.push(
                 rule("cli-secret", "secret on a command line", High, &["--"], &pattern)
                     .group(1)
-                    .accept(|_, m, start, end| is_random(&m[1]).then_some(end - start)),
+                    .accept(|_, m, start, end| (!names_no_secret(&m[1]) && is_random(&m[1])).then_some(end - start)),
+            );
+        }
+        // `curl -u user:X`, with the whole pair or only the password quoted, or bare.
+        for pair in [
+            r#"(?:"[^\s"':]{1,64}:|[^\s"':]{1,64}:")((?:\\.|[^"\\\r\n]){16,})""#,
+            r#"(?:'[^\s"':]{1,64}:|[^\s"':]{1,64}:')([^'\r\n]{16,})'"#,
+            r#"[^\s"':]{1,64}:([^\s"']{16,})"#,
+        ] {
+            let pattern = format!(r#"[ \t\n](?:-[A-Za-z]*u|--user)[ \t=]*{pair}"#);
+            all.push(
+                rule("curl-password", "password on a curl command", High, &["curl"], &pattern)
+                    .group(1)
+                    .accept(|text, m, start, end| {
+                        (is_random(&m[1]) && before(text, start, 4096).contains("curl")).then_some(end - start)
+                    }),
             );
         }
         all
@@ -402,9 +413,30 @@ fn value_end(text: &str, start: usize) -> usize {
         .map_or(text.len(), |(i, _)| start + i)
 }
 
+/// Up to `most` bytes of `text` that come before `at`.
+fn before(text: &str, at: usize, most: usize) -> &str {
+    let mut from = at.saturating_sub(most);
+    while !text.is_char_boundary(from) {
+        from += 1;
+    }
+    &text[from..at]
+}
+
+/// True if `word` appears shortly before `at`, in any case.
+fn mentions(text: &str, at: usize, word: &str) -> bool {
+    before(text, at, 80).to_ascii_lowercase().contains(word)
+}
+
+/// Looks random but is not a secret: a BuildKit secret spec, or a 20-byte public address.
+fn names_no_secret(value: &str) -> bool {
+    value.starts_with("id=")
+        || value.strip_prefix("0x").is_some_and(|hex| hex.len() == 40 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 /// True for the Base64 of "user:password", as Docker stores a registry login.
 fn is_login(encoded: &str) -> bool {
     views::decoded(encoded).is_some_and(|login| {
+        let login = login.trim_end();
         login.split_once(':').is_some_and(|(user, password)| {
             !user.is_empty() && password.len() >= 8 && !login.contains(char::is_whitespace) && !is_url_placeholder(password)
         })
@@ -705,6 +737,22 @@ mod tests {
         let login = ["Ym90OlpxOExtMk5wNVJz", "N1R2OVd4M1li"].concat();
         assert_eq!(redacted(&format!("{{\"auth\": \"{login}\"}}")), "{\"auth\": \"*\"}");
         assert_eq!(redacted(&format!("auth={login}")), "auth=*");
+        assert_eq!(redacted(&format!("//r.io/:_auth={login}")), "//r.io/:_auth=*");
+        let long = "x".repeat(2000);
+        for (text, expected) in [
+            (format!("Cookie: _ga={long}; session={key}"), format!("Cookie: _ga={long}; session=*")),
+            (format!("curl -b \"session={key}\" https://h"), "curl -b \"session=*\" https://h".into()),
+            (format!("curl -d '{{\n\"a\": 1\n}}' -u admin:{key}"), "curl -d '{\n\"a\": 1\n}' -u admin:*".into()),
+            (format!("curl -u \"admin:{key} x3Yb99\" h"), "curl -u \"admin:*\" h".into()),
+            (format!("curl -u admin:'{key}\"tail' h"), "curl -u admin:'*' h".into()),
+            (format!("x --password \"{key}\\\"tail\""), "x --password \"*\"".into()),
+            (format!("[\"--api-key\", \"{key}\"]"), "[\"--api-key\", \"*\"]".into()),
+        ] {
+            assert_eq!(redacted(&text), expected, "{text}");
+        }
+        for harmless in ["docker build --secret id=s3,env=AWS_KEY_2 .", "x --token 0x1f9840a85d5af5bf1d1762f925bdaddc4201f984"] {
+            assert_eq!(redacted(harmless), harmless);
+        }
     }
 
     #[test]

@@ -12,7 +12,7 @@ All notable changes to Clipboard Guard, newest first. Versions follow [semantic 
 ### Added
 
 - Keys and tokens from Perplexity, Tavily, AWS Bedrock, Figma, Airtable, Atlassian, Docker, Vault, Terraform, Pulumi, PlanetScale, Netlify, age, Sentry, New Relic, Resend, Square, Mailgun and Mailchimp, Slack app tokens and Google refresh tokens.
-- Secrets given without `=` or `:`: random-looking values after `--password`, `--token` and similar flags, in `curl -u` and in session cookies, and Docker registry logins.
+- Secrets given without `=` or `:`: random-looking values after `--password`, `--token` and similar flags, in `curl -u` and in session cookies, and Docker and npm registry logins.
 
 ### Fixed
 

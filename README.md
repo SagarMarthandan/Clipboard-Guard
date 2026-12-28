@@ -9,7 +9,7 @@ Scanning is local: no LLM, no network. The same text and rules always give the s
 ## New in 2.2
 
 - Around 20 more key formats, among them Perplexity, Figma, Atlassian, Docker, Vault, Terraform and Resend.
-- Secrets given without `=` or `:`, as in `--password X`, `curl -u user:X`, a Docker registry login or a session cookie.
+- Secrets given without `=` or `:`, as in `--password X`, `curl -u user:X`, a registry login or a session cookie.
 - The macOS menu bar icon no longer disappears after an update.
 
 Everything else, version by version, is in the [changelog](CHANGELOG.md).
@@ -86,7 +86,7 @@ In Claude Code, Codex and the others, a secret you type can still be saved in lo
 
 | Level | Examples | Behaviour |
 |---|---|---|
-| High | Private keys, JWTs; keys and tokens from AWS, GitHub, GitLab, Slack, Stripe, OpenAI, Anthropic, Google, Apple, Azure, npm, PyPI, Hugging Face, SendGrid, Shopify, DigitalOcean, Perplexity, Figma, Atlassian, Docker, Vault, Terraform and others; `Authorization` headers; random-looking values after `--password` or `--token`, in `curl -u` and in session cookies; Docker registry logins; random-looking values after names such as `password=` or `API_KEY:`; URLs with passwords, card numbers, IBANs; password-manager items (clipboard only) | Blocked or redacted; clipboard warns on copy and on switching apps |
+| High | Private keys, JWTs; keys and tokens from AWS, GitHub, GitLab, Slack, Stripe, OpenAI, Anthropic, Google, Apple, Azure, npm, PyPI, Hugging Face, SendGrid, Shopify, DigitalOcean, Perplexity, Figma, Atlassian, Docker, Vault, Terraform and others; `Authorization` headers; random-looking values after `--password` or `--token`, in `curl -u` and in session cookies; Docker and npm registry logins; random-looking values after names such as `password=` or `API_KEY:`; URLs with passwords, card numbers, IBANs; password-manager items (clipboard only) | Blocked or redacted; clipboard warns on copy and on switching apps |
 | Medium | Other `password=` assignments, password hashes, emails, phone numbers, German tax IDs | Never blocked or redacted. You are warned about your own prompts and the clipboard, not about tool output |
 
 On command lines and in cookies, only random-looking values count, so `--password $PASSWORD` passes, and so does a weak password such as `Summer2024!`. `mysql -p` and `.netrc` files are not recognised.
@@ -95,7 +95,7 @@ High-level secrets are also found when they are Base64-encoded, or split with in
 
 A value is **random-looking** when it has at least 16 characters with letters and digits, high entropy, and does not read as words, a path, a UUID or a placeholder. In a value with spaces, one of its words has to qualify by itself. Expect an occasional false block, for example on a made-up key in test data. Turning a value into a placeholder such as `<key>` or `your-key` avoids it.
 
-Key formats are checked against [gitleaks](https://github.com/gitleaks/gitleaks) and [TruffleHog](https://github.com/trufflesecurity/trufflehog). Some choices, such as looking for look-alike and invisible characters, were prompted by published work: [a comparison of scanners](https://arxiv.org/abs/2307.00714), [SecretSifter](https://arxiv.org/abs/2611.28168) and [Polaris-Mist](https://arxiv.org/abs/2612.00074). `python3 tests/corpus.py` measures the rules on generated fake secrets and harmless look-alikes.
+Most key formats are checked against [gitleaks](https://github.com/gitleaks/gitleaks) and [TruffleHog](https://github.com/trufflesecurity/trufflehog). Some choices, such as looking for look-alike and invisible characters, were prompted by published work: [a comparison of scanners](https://arxiv.org/abs/2307.00714), [SecretSifter](https://arxiv.org/abs/2611.28168) and [Polaris-Mist](https://arxiv.org/abs/2612.00074). `python3 tests/corpus.py` measures the rules on generated fake secrets and harmless look-alikes.
 
 ## Menu bar and tray icon
 

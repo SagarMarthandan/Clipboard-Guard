@@ -107,7 +107,8 @@ class Rules(unittest.TestCase):
     def test_hostile_input_stays_fast(self):
         # A scan that outlasts the hook timeout would let the text through.
         units = ["eyJ", "eyJaaaaaaaa.eyJ", "1", "1 ", "+1", "+1(1)", "a.", "a@a.", "a://:", "token=",
-                 "-----BEGIN ", "xoxb-", "sk-", "r0123456789abcdef0123.", " "]
+                 "-----BEGIN ", "xoxb-", "sk-", "r0123456789abcdef0123.", " ", "curl ", "curl -u a:", "--password ",
+                 "Cookie: sid=", "sid=Zq8Lm2Np5Rs7Tv9Wx3Yb ", "--token \""]
         for unit in units:
             for prefix in ("", "+1", "password:", "eyJ"):
                 text = prefix + unit * (200_000 // len(unit)) + "a"
@@ -301,6 +302,17 @@ class HermesPlugin(unittest.TestCase):
         self.assertNotIn(key, on["transform_tool_result"](result=repeated))
         self.assertNotIn(key, on["transform_tool_result"](result="[" * 100_000 + key))
         self.assertIn("withheld", self.load("/nonexistent")["transform_tool_result"](result=key))
+
+
+class Structured(unittest.TestCase):
+    """Secrets that are only recognisable from the JSON around them."""
+
+    def test_lists_keep_their_name(self):
+        key = j("Zq8Lm2Np5Rs7", "Tv9Wx3Yb")
+        value = {"set-cookie": [j("sid=", key, "; Path=/")], "args": ["--api-key", key, "--name", key[:8]]}
+        out = subprocess.run([BINARY, "redact"], input=json.dumps(value).encode(), capture_output=True, check=True, env=ENV)
+        self.assertNotIn(key, out.stdout.decode())
+        self.assertIn("--api-key", out.stdout.decode())
 
 
 class Switch(unittest.TestCase):
