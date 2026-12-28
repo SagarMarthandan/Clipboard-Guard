@@ -167,8 +167,8 @@ fn rules() -> &'static [Rule] {
             rule("github-token", "GitHub token", High, &["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"],
                 r"(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})").token(),
             rule("gitlab-token", "GitLab token", High, &["glpat-"], r"glpat-[A-Za-z0-9_-]{20,}").token(),
-            rule("slack-token", "Slack token or webhook", High, &["xox", "hooks.slack.com"],
-                r"xox[abposr]-[A-Za-z0-9-]{10,}|hooks\.slack\.com/services/T[A-Z0-9]+/B[A-Z0-9]+/[A-Za-z0-9]{20,}").token(),
+            rule("slack-token", "Slack token or webhook", High, &["xox", "xapp-", "hooks.slack.com"],
+                r"xox[abposr]-[A-Za-z0-9-]{10,}|xapp-[0-9]-[A-Z0-9]+-[0-9]+-[a-z0-9]{20,}|hooks\.slack\.com/services/T[A-Z0-9]+/B[A-Z0-9]+/[A-Za-z0-9]{20,}").token(),
             rule("stripe-key", "Stripe key", High, &["sk_", "rk_", "whsec_"],
                 r"(?:(?:sk|rk)_(?:live|test)_|whsec_)[A-Za-z0-9]{16,}").token(),
             rule("anthropic-key", "Anthropic key", High, &["sk-ant-"], r"sk-ant-[A-Za-z0-9_-]{20,}").token(),
@@ -203,6 +203,69 @@ fn rules() -> &'static [Rule] {
                 r#"(?i)authorization["']?[ \t]*[:=][ \t]*["']?(?:bearer|basic|token|apikey)[ \t]+([A-Za-z0-9._~+/=-]{16,})"#)
                 .group(1)
                 .accept(|_, m, start, end| is_random(&m[1]).then_some(end - start)),
+            // Shapes checked against gitleaks and TruffleHog, except Tavily and Google refresh tokens.
+            rule("perplexity-key", "Perplexity key", High, &["pplx-"], r"pplx-[A-Za-z0-9]{40,}").token(),
+            rule("tavily-key", "Tavily key", High, &["tvly-"], r"tvly-(?:(?:dev|prod)-)?[A-Za-z0-9_-]{24,}").token(),
+            rule("bedrock-key", "AWS Bedrock key", High, &["ABSK"], r"ABSK[A-Za-z0-9+/]{100,}={0,2}").token(),
+            rule("figma-token", "Figma token", High, &["fig"], r"fig(?:d|p|[uo][rh]?)_[A-Za-z0-9_-]{40,}").token(),
+            rule("airtable-token", "Airtable token", High, &["pat"], r"pat[A-Za-z0-9]{14}\.[a-f0-9]{64}(?-u:\b)").token(),
+            rule("atlassian-token", "Atlassian token", High, &["ATATT3", "ATCTT3"], r"AT[AC]TT3[A-Za-z0-9+/=_-]{40,}").token(),
+            rule("docker-token", "Docker token", High, &["dckr_"], r"dckr_(?:pat|oat)_[A-Za-z0-9_-]{27,}").token(),
+            rule("vault-token", "Vault token", High, &["hvs.", "hvb."], r"hv[sb]\.([A-Za-z0-9_-]{24,})")
+                .token()
+                .accept(|_, m, start, end| is_random(&m[1]).then_some(end - start)),
+            rule("terraform-token", "Terraform token", High, &[".atlasv1."], r"[A-Za-z0-9]{14}\.atlasv1\.[A-Za-z0-9=_-]{60,}").token(),
+            rule("pulumi-token", "Pulumi token", High, &["pul-"], r"pul-[a-f0-9]{40}(?-u:\b)").token(),
+            rule("planetscale-token", "PlanetScale token", High, &["pscale_"], r"pscale_(?:tkn|pw|oauth)_[A-Za-z0-9=_.-]{32,}").token(),
+            rule("netlify-token", "Netlify token", High, &["nfp_"], r"nfp_([A-Za-z0-9_]{36,})")
+                .token()
+                .accept(|_, m, start, end| is_random(&m[1]).then_some(end - start)),
+            rule("age-key", "age secret key", High, &["AGE-SECRET-KEY-1"], r"AGE-SECRET-KEY-1[A-Z0-9]{58}").token(),
+            rule("sentry-token", "Sentry token", High, &["sntry"],
+                r"sntrys_eyJ[A-Za-z0-9+/=_]{40,}|sntryu_[a-f0-9]{64}(?-u:\b)").token(),
+            rule("newrelic-key", "New Relic key", High, &["NRAK-"], r"NRAK-[A-Za-z0-9]{27}(?-u:\b)").token(),
+            rule("resend-key", "Resend key", High, &["re_"], r"re_[A-Za-z0-9]{8}_[A-Za-z0-9]{24}(?-u:\b)").token(),
+            rule("bedrock-short-key", "AWS Bedrock key", High, &["bedrock-api-key-"],
+                r"bedrock-api-key-YmVkcm9jay5hbWF6b25hd3MuY29t[A-Za-z0-9+/=]*").token(),
+            rule("square-secret", "Square secret", High, &["sq0csp-"], r"sq0csp-[A-Za-z0-9_-]{43}").token(),
+            // "EAAA" also turns up inside encoded data, so the rest has to look random.
+            rule("square-token", "Square token", High, &["EAAA", "sq0atp-"], r"(?:EAAA|sq0atp-)([A-Za-z0-9_-]{22,})")
+                .token()
+                .accept(|_, m, start, end| {
+                    let exact = !m[0].starts_with("EAAA") || m[1].len() == 60;
+                    (exact && is_random(&m[1])).then_some(end - start)
+                }),
+            // "key-<hash>" is also how caches name things, so Mailgun has to be mentioned nearby.
+            rule("mailgun-key", "Mailgun key", High, &["key-"], r"key-[a-f0-9]{32}(?-u:\b)")
+                .token()
+                .accept(|text, _, start, end| mentions(text, start, "mailgun").then_some(end - start)),
+            rule("mailchimp-key", "Mailchimp key", High, &["-us"], r"[a-f0-9]{32}-us[0-9]{1,2}(?-u:\b)")
+                .token()
+                .accept(|text, _, start, end| mentions(text, start, "mailchimp").then_some(end - start)),
+            rule("google-refresh-token", "Google refresh token", High, &["1//0"], r"1//0[A-Za-z0-9_-]{40,}").token(),
+            // Secrets given without "=" or ":". They have to look random, so that "$TOKEN" and
+            // "<password>" pass.
+            rule("docker-auth", "registry login", High, &["auth"],
+                r#"(?:"_?auth"[ \t\r\n]*:[ \t\r\n]*"|\A_?auth=|_auth[ \t]*=[ \t]*["']?)([A-Za-z0-9+/]{16,}={0,2})"#)
+                .group(1)
+                .accept(|_, m, start, end| is_login(&m[1]).then_some(end - start)),
+            rule("session-cookie", "session cookie", High, &[],
+                r#"(?i)(?:sess(?:ion)?(?:[_-]?(?:id|token))?|sid|auth|jwt)="?([A-Za-z0-9%._~+/=-]{16,})"#)
+                .group(1)
+                .accept(|text, m, start, end| {
+                    if !is_random(&text[start..end]) {
+                        return None;
+                    }
+                    // In a Cookie header on the same line, or given to curl as a cookie.
+                    let before = before(text, m.get(0)?.start(), 8192).to_ascii_lowercase();
+                    let line = before.rsplit('\n').next().unwrap_or_default();
+                    let header = ["cookie:", "cookie\":", "cookie':", "--cookie"].iter().any(|h| line.contains(h))
+                        || line.starts_with("cookie=") || line.starts_with("set-cookie=")
+                        || (before.contains("curl")
+                            // -b, also combined as in -sb.
+                            && line.split(' ').any(|w| w.len() < 8 && w.starts_with('-') && !w.starts_with("--") && w.ends_with('b')));
+                    header.then_some(end - start)
+                }),
             rule("url-password", "URL with a password", High, &["://"],
                 r#"[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@'"]*:([^/\s'"?#]+|[^/\s'"@]+)@"#)
                 .group(1)
@@ -297,6 +360,33 @@ fn rules() -> &'static [Rule] {
                 }),
             );
         }
+        // `--password X` and the like, in double quotes, single quotes or bare. Also as two items
+        // of an argument list: "--token", "X".
+        for value in [r#""((?:\\.|[^"\\\r\n]){16,})""#, r"'([^'\r\n]{16,})'", r#"([^\s"';|&<>)`]{16,})"#] {
+            let pattern = format!(
+                r#"(?:\A|[\s"'])--(?:password|passwd|token|api-?key|secret|secret-key|client-secret|access-token|auth-token|refresh-token)(?:[ \t]+|["'],[ \t\r\n]*){value}"#
+            );
+            all.push(
+                rule("cli-secret", "secret on a command line", High, &["--"], &pattern)
+                    .group(1)
+                    .accept(|_, m, start, end| (!names_no_secret(&m[1]) && is_random(&m[1])).then_some(end - start)),
+            );
+        }
+        // `curl -u user:X`, with the whole pair or only the password quoted, or bare.
+        for pair in [
+            r#"(?:"[^\s"':]{0,64}:|[^\s"':]{0,64}:")((?:\\.|[^"\\\r\n]){16,})""#,
+            r#"(?:'[^\s"':]{0,64}:|[^\s"':]{0,64}:')([^'\r\n]{16,})'"#,
+            r#"[^\s"':]{0,64}:([^\s"']{16,})"#,
+        ] {
+            let pattern = format!(r#"[ \t\n](?:-[A-Za-z]*u|--user)[ \t=]*{pair}"#);
+            all.push(
+                rule("curl-password", "password on a curl command", High, &["curl"], &pattern)
+                    .group(1)
+                    .accept(|text, m, start, end| {
+                        (is_random(&m[1]) && before(text, start, 4096).contains("curl")).then_some(end - start)
+                    }),
+            );
+        }
         all
     })
 }
@@ -323,6 +413,36 @@ fn value_end(text: &str, start: usize) -> usize {
         .char_indices()
         .find(|&(i, c)| c.is_whitespace() || "\"',;".contains(c) || (c == '&' && parameter(&text[start + i + 1..])))
         .map_or(text.len(), |(i, _)| start + i)
+}
+
+/// Up to `most` bytes of `text` that come before `at`.
+fn before(text: &str, at: usize, most: usize) -> &str {
+    let mut from = at.saturating_sub(most);
+    while !text.is_char_boundary(from) {
+        from += 1;
+    }
+    &text[from..at]
+}
+
+/// True if `word` appears shortly before `at`, in any case.
+fn mentions(text: &str, at: usize, word: &str) -> bool {
+    before(text, at, 80).to_ascii_lowercase().contains(word)
+}
+
+/// Looks random but is not a secret: a BuildKit secret spec, or a 20-byte public address.
+fn names_no_secret(value: &str) -> bool {
+    value.starts_with("id=")
+        || value.strip_prefix("0x").is_some_and(|hex| hex.len() == 40 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// True for the Base64 of "user:password", as Docker stores a registry login.
+fn is_login(encoded: &str) -> bool {
+    views::decoded(encoded).is_some_and(|login| {
+        let login = login.trim_end();
+        login.split_once(':').is_some_and(|(user, password)| {
+            !user.is_empty() && password.len() >= 8 && !login.contains(char::is_whitespace) && !is_url_placeholder(password)
+        })
+    })
 }
 
 /// Bits per character (Shannon).
@@ -599,6 +719,50 @@ mod tests {
             out.replace_range(f.start..f.end, "*");
         }
         out
+    }
+
+    #[test]
+    fn secrets_without_an_equals_sign() {
+        let key = ["Zq8Lm2Np5Rs7", "Tv9Wx3Yb"].concat();
+        let cases = [
+            (format!("deploy --password {key} now"), "deploy --password * now"),
+            (format!("deploy --token \"{key};x y\""), "deploy --token \"*\""),
+            (format!("curl -sSu admin:{key} https://h"), "curl -sSu admin:* https://h"),
+            (format!("curl https://h \\\n  --user admin:{key}"), "curl https://h \\\n  --user admin:*"),
+            (format!("Cookie: theme=dark; session={key}; sid={key}"), "Cookie: theme=dark; session=*; sid=*"),
+            (format!("Set-Cookie: PHPSESSID={key}; Path=/"), "Set-Cookie: PHPSESSID=*; Path=/"),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(redacted(&text), expected, "{text}");
+        }
+        // "bot:" and the key, as in ~/.docker/config.json, also when the JSON was already parsed.
+        let login = ["Ym90OlpxOExtMk5wNVJz", "N1R2OVd4M1li"].concat();
+        assert_eq!(redacted(&format!("{{\"auth\": \"{login}\"}}")), "{\"auth\": \"*\"}");
+        assert_eq!(redacted(&format!("auth={login}")), "auth=*");
+        assert_eq!(redacted(&format!("//r.io/:_auth={login}")), "//r.io/:_auth=*");
+        let long = "x".repeat(2000);
+        for (text, expected) in [
+            (format!("Cookie: _ga={long}; session={key}"), format!("Cookie: _ga={long}; session=*")),
+            (format!("curl -b \"session={key}\" https://h"), "curl -b \"session=*\" https://h".into()),
+            (format!("curl -d '{{\n\"a\": 1\n}}' -u admin:{key}"), "curl -d '{\n\"a\": 1\n}' -u admin:*".into()),
+            (format!("curl -u \"admin:{key} x3Yb99\" h"), "curl -u \"admin:*\" h".into()),
+            (format!("curl -u admin:'{key}\"tail' h"), "curl -u admin:'*' h".into()),
+            (format!("x --password \"{key}\\\"tail\""), "x --password \"*\"".into()),
+            (format!("[\"--api-key\", \"{key}\"]"), "[\"--api-key\", \"*\"]".into()),
+        ] {
+            assert_eq!(redacted(&text), expected, "{text}");
+        }
+        for (text, expected) in [
+            (format!("Set-Cookie: session=\"{key}\""), "Set-Cookie: session=\"*\""),
+            (format!("curl -u :{key} https://h"), "curl -u :* https://h"),
+            (format!("curl -sb \"session={key}\" h"), "curl -sb \"session=*\" h"),
+            (format!("_auth='{login}'"), "_auth='*'"),
+        ] {
+            assert_eq!(redacted(&text), expected, "{text}");
+        }
+        for harmless in ["docker build --secret id=s3,env=AWS_KEY_2 .", "x --token 0x1f9840a85d5af5bf1d1762f925bdaddc4201f984"] {
+            assert_eq!(redacted(harmless), harmless);
+        }
     }
 
     #[test]

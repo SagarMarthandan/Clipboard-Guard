@@ -141,6 +141,12 @@ pub fn single_instance(name: &str) -> io::Result<Option<std::fs::File>> {
     Ok(Some(file))
 }
 
+/// The process number last written into the lock file, whether or not it is still held.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn last_holder(name: &str) -> Option<u32> {
+    std::fs::read_to_string(directory().join(name)).ok()?.trim().parse().ok()
+}
+
 /// The process holding the lock, if any. Only meaningful while it is held, so a reused process
 /// number is never returned for a free lock.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]

@@ -62,17 +62,21 @@ fn is_binary(s: &str) -> bool {
         && views::decoded(body).is_none()
 }
 
-/// Some secrets are only recognisable next to their name, as in {"SecretAccessKey": "..."}.
-fn named(key: &str, value: &str, allow: &Allowlist, found: &mut Found) -> Option<String> {
-    let joined = format!("{key}={value}");
-    let offset = key.len() + 1;
+/// Some secrets are only recognisable next to their name, as in {"SecretAccessKey": "..."} or
+/// the arguments "--token", "...". Scans `name`, `separator` and `value` as one text.
+fn named(name: &str, separator: char, value: &str, allow: &Allowlist, found: &mut Found) -> Option<String> {
+    let joined = format!("{name}{separator}{value}");
+    let offset = name.len() + separator.len_utf8();
     let mut out = value.to_string();
     let mut changed = false;
     // Back to front, so earlier offsets stay valid.
     for finding in scan(&joined, allow).into_iter().rev() {
         if finding.level == Level::High && finding.start >= offset {
             found.high.insert(finding.name);
-            out.replace_range(finding.start - offset..finding.end - offset, &marker(finding.name));
+            // Here the whole string is the value, so ";" or a space does not end a password.
+            let whole = finding.start == offset && ["secret-value", "cli-secret"].contains(&finding.rule);
+            let end = if whole { joined.len() } else { finding.end };
+            out.replace_range(finding.start - offset..end - offset, &marker(finding.name));
             changed = true;
         }
     }
@@ -90,14 +94,34 @@ pub fn value(input: &mut Value, allow: &Allowlist, found: &mut Found) {
                 *input = Value::String(redacted);
             }
         }
-        Value::Array(items) => items.iter_mut().for_each(|item| value(item, allow, found)),
+        Value::Array(items) => {
+            let mut flag: Option<String> = None;
+            for item in items {
+                // The flag is kept as written: it is not the secret.
+                let next = item.as_str().filter(|s| s.starts_with("--") && s.len() < 40).map(str::to_string);
+                if let (Some(flag), Value::String(s)) = (&flag, &mut *item) {
+                    if let Some(redacted) = (!is_binary(s)).then(|| named(flag, ' ', s, allow, found)).flatten() {
+                        *s = redacted;
+                    }
+                }
+                value(item, allow, found);
+                flag = next;
+            }
+        }
         Value::Object(map) => {
             let mut out = Map::new();
             for (key, mut item) in std::mem::take(map) {
                 value(&mut item, allow, found);
-                if let Value::String(s) = &item {
-                    if let Some(redacted) = (!is_binary(s)).then(|| named(&key, s, allow, found)).flatten() {
-                        item = Value::String(redacted);
+                // A header such as Set-Cookie can be a list of values.
+                let strings: Vec<&mut Value> = match &mut item {
+                    Value::Array(items) => items.iter_mut().collect(),
+                    other => vec![other],
+                };
+                for entry in strings {
+                    if let Value::String(s) = entry {
+                        if let Some(redacted) = (!is_binary(s)).then(|| named(&key, '=', s, allow, found)).flatten() {
+                            *s = redacted;
+                        }
                     }
                 }
                 let name = text(&key, allow, found);

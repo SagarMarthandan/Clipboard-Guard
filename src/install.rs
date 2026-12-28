@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 const HARNESSES: [&str; 6] = ["claude", "codex", "pi", "omp", "hermes", "deepseek"];
 const PI_ADAPTER: &str = include_str!("../adapters/pi.ts");
 const HERMES_PLUGIN: &str = include_str!("../adapters/hermes_plugin.py");
-const LABEL: &str = "io.github.sagarmarthandan.clipboard-guard";
+pub const LABEL: &str = "io.github.sagarmarthandan.clipboard-guard";
 /// Marks our hook entries, so install is repeatable and uninstall removes only our own.
 const TAG: &str = "clipboard-guard";
 

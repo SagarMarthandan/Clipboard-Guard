@@ -33,6 +33,32 @@ def positives():
             "dap" + "i" + pick(32, HEX), str(R.randint(10**8, 10**10 - 1)) + ":AA" + pick(33),
         ]:
             yield "vendor, new", token, "use " + token + " here"
+        B32 = string.ascii_uppercase + string.digits
+        for token in [
+            "pp" + "lx-" + pick(48), "tv" + "ly-" + pick(32), "tv" + "ly-dev-" + pick(32), "AB" + "SK" + pick(128),
+            "fig" + "d_" + pick(40), "pa" + "t" + pick(14) + "." + pick(64, HEX), "ATA" + "TT3" + pick(186),
+            "dck" + "r_pat_" + pick(27), "hv" + "s." + pick(95), pick(14) + ".atlas" + "v1." + pick(67),
+            "pu" + "l-" + pick(40, HEX), "pscale_" + "tkn_" + pick(43), "nf" + "p_" + pick(36),
+            "AGE-SECRET-" + "KEY-1" + pick(58, B32), "sntr" + "ys_eyJpYXQiO" + pick(80) + "_" + pick(43),
+            "NR" + "AK-" + pick(27, B32), "r" + "e_" + pick(8) + "_" + pick(24), "EA" + "AA" + mixed(60),
+            "sq0" + "csp-" + pick(43), "bedrock-api-" + "key-YmVkcm9jay5hbWF6b25hd3MuY29t" + pick(200),
+            "1//" + "0" + pick(99),
+            "xa" + "pp-1-A" + pick(10, B32) + "-" + pick(13, string.digits) + "-" + pick(64, HEX),
+        ]:
+            yield "vendor, 2.2", token, "use " + token + " here"
+        chimp = pick(32, HEX) + "-us" + str(R.randint(1, 21))
+        yield "vendor, 2.2", chimp, "mailchimp uses " + chimp
+        mailgun = "ke" + "y-" + pick(32, HEX)
+        yield "vendor, 2.2", mailgun, "mailgun uses " + mailgun
+        for text in [
+            "docker login --password {} registry", "tool --token '{}'", "tool --api-key {}",
+            "curl -u admin:{} https://host", "curl -s --user deploy:{} https://host",
+            "Cookie: theme=dark; session={}", "Set-Cookie: connect.sid={}; HttpOnly",
+        ]:
+            value = mixed(32)
+            yield "no equals sign", value, text.format(value)
+        login = base64.b64encode(("bot:" + mixed(24)).encode()).decode()
+        yield "no equals sign", login, '{"auths": {"r.io": {"auth": "' + login + '"}}}'
         hook = "discord.com/api/web" + "hooks/" + pick(18, string.digits) + "/" + pick(68)
         yield "vendor, new", hook, "https://" + hook
         azure = pick(86) + "=="
@@ -55,6 +81,24 @@ def positives():
 def negatives():
     words = ["get", "User", "Token", "from", "Store", "config", "value", "request", "session", "default"]
     for _ in range(40):
+        yield "look-alike prefix", "re_" + "compile_pattern_for_" + pick(8, HEX)
+        yield "look-alike prefix", "cache-key-" + pick(32, HEX)
+        yield "look-alike prefix", "monkey-" + pick(32, HEX)
+        yield "look-alike prefix", "data: " + "EAAA" + "A" * 60
+        yield "look-alike prefix", "fig_width = figure_size; pat.match(x); pul-request hvs.client"
+        yield "look-alike prefix", "s3://cache/" + pick(32, HEX) + "-us2.tar.gz"
+        yield "look-alike prefix", "GET key-" + pick(32, HEX)
+        yield "look-alike prefix", "hvs.setHorizontalScrollBarEnabled(false)"
+        yield "look-alike prefix", "nfp_donations_by_region_and_quarter_2024_total"
+        for text in [
+            "mysql -p 3306", "tool --token $SERVICE_TOKEN_V2", 'tool --password "$PW"', "tool --password <password>",
+            "tool --token-file ./secrets/token-2026.json", "tool --token ./config/token-2026.json",
+            'curl -u "$USER:$PASSWORD" https://host', "curl -u admin:password https://host", "curl -u https://host",
+            "Cookie: theme=dark; session=abc", "session=" + mixed(8), "tool --next-token " + mixed(32),
+            '{"auth": "' + base64.b64encode(b"username:password").decode() + '"}', '{"auth": ""}',
+            "userSessionId=getSessionFromStore2(request)", "sessionid=" + mixed(32),
+        ]:
+            yield "look-alike command", text
         yield "git hash", "commit " + pick(40, HEX)
         yield "UUID", "request_id: " + str(uuid.UUID(int=R.getrandbits(128)))
         yield "pagination cursor", '"NextToken": "' + mixed(48) + '"'
