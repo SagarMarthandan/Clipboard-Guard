@@ -7,7 +7,7 @@ use crate::rules::{scan, Level};
 use crate::app;
 use crate::state::{
     count_alert, now, pause, paused_until, protection_on, set_protection, set_setup_asked, set_update_checks, setup_asked, single_instance,
-    update_checks_enabled, Allowlist, WATCHER_LOCK,
+    update_checks_enabled, Allowlist, WATCHER_LOCK, last_holder,
 };
 use crate::update;
 use objc2::rc::Retained;
@@ -556,14 +556,7 @@ impl Watcher {
             );
         }
         if restart {
-            // Become the program now on disk. This works under launchd and from a terminal.
-            if let Ok(exe) = std::env::current_exe() {
-                use std::os::unix::process::CommandExt;
-                let error = std::process::Command::new(exe).arg("watch").exec();
-                eprintln!("could not restart: {error}");
-            }
-            // Under launchd this starts the program again, for example after `brew upgrade`.
-            std::process::exit(1);
+            start_again();
         }
     }
 
@@ -677,7 +670,27 @@ impl Watcher {
     }
 }
 
+/// Runs the program now on disk in a new process. Not with `exec`: macOS gives a process that
+/// replaced itself no menu bar icon.
+fn start_again() -> ! {
+    // launchd starts it again after a failed exit, and would kill a child of this process.
+    if std::env::var("XPC_SERVICE_NAME").is_ok_and(|name| name == install::LABEL) {
+        std::process::exit(1);
+    }
+    let spawned = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg("watch").spawn());
+    if let Err(error) = spawned {
+        eprintln!("could not restart: {error}");
+        std::process::exit(1);
+    }
+    std::process::exit(0);
+}
+
 pub fn run() {
+    // Versions up to 2.1.1 restart with `exec` after an update. The lock file then already holds
+    // this process number.
+    if last_holder(WATCHER_LOCK) == Some(std::process::id()) {
+        start_again();
+    }
     // Kept open for the life of the program; an exec for a restart releases it.
     let _instance = match single_instance(WATCHER_LOCK) {
         Ok(Some(lock)) => Some(lock),
