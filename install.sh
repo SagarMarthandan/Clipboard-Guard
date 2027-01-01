@@ -2,7 +2,11 @@
 # Downloads the latest release binary, checks its checksum and puts it in ~/.local/bin.
 # On Linux it also adds Clipboard Guard to your application menu and starts the tray icon.
 # It changes no harness settings; run `clipboard-guard install` for that.
+# With the argument `hooks` (curl ... | sh -s -- hooks) it instead installs the program and
+# sets up the harness hooks only: no icon and no clipboard warning.
 set -eu
+mode="${1:-}"
+[ -z "$mode" ] || [ "$mode" = hooks ] || { echo "usage: install.sh [hooks]" >&2; exit 1; }
 
 case "$(uname -s)" in
   Darwin) os=apple-darwin ;;
@@ -30,6 +34,10 @@ tar -xzf "$tmp/$name" -C "$tmp"
 mkdir -p "$dir"
 install -m 755 "$tmp/clipboard-guard" "$dir/clipboard-guard"
 echo "installed $dir/clipboard-guard"
+if [ "$mode" = hooks ]; then
+  "$dir/clipboard-guard" install --hooks-only
+  exit
+fi
 if [ "$os" = unknown-linux-musl ]; then
   # A failure here leaves a working program, so it only warns.
   "$dir/clipboard-guard" install watcher || echo "could not add the application menu entry" >&2

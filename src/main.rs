@@ -22,8 +22,9 @@ use std::io::{Read, Write};
 
 const USAGE: &str = "usage: clipboard-guard <command>
 
-  install [name...]     set up harnesses: claude codex pi omp hermes deepseek watcher
+  install [name...]     set up harnesses: claude codex pi omp opencode hermes deepseek watcher
                         (no names: every harness found on this machine)
+  install --hooks-only  the same, without the menu bar or tray icon
   uninstall [name...]   remove them again (no names: everything)
   status                show what is set up
   update [--check]      install the latest release (--check: only look)

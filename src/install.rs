@@ -5,8 +5,9 @@ use std::io::{self, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-const HARNESSES: [&str; 6] = ["claude", "codex", "pi", "omp", "hermes", "deepseek"];
+const HARNESSES: [&str; 7] = ["claude", "codex", "pi", "omp", "opencode", "hermes", "deepseek"];
 const PI_ADAPTER: &str = include_str!("../adapters/pi.ts");
+const OPENCODE_PLUGIN: &str = include_str!("../adapters/opencode.js");
 const HERMES_PLUGIN: &str = include_str!("../adapters/hermes_plugin.py");
 pub const LABEL: &str = "io.github.sagarmarthandan.clipboard-guard";
 /// Marks our hook entries, so install is repeatable and uninstall removes only our own.
@@ -16,12 +17,20 @@ fn env_dir(variable: &str, fallback: &str) -> PathBuf {
     std::env::var_os(variable).map(PathBuf::from).unwrap_or_else(|| home().join(fallback))
 }
 
+fn xdg_config() -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| home().join(".config"))
+}
+
 fn config_dir(name: &str) -> PathBuf {
     match name {
         "claude" => env_dir("CLAUDE_CONFIG_DIR", ".claude"),
         "codex" => env_dir("CODEX_HOME", ".codex"),
         "pi" => env_dir("PI_CODING_AGENT_DIR", ".pi/agent"),
         "omp" => home().join(".omp/agent"),
+        "opencode" => xdg_config().join("opencode"),
         "hermes" => env_dir("HERMES_HOME", ".hermes"),
         _ => home().join(".deepseek"),
     }
@@ -37,10 +46,46 @@ fn binary() -> io::Result<String> {
             .find(|candidate| candidate.is_absolute() && candidate.canonicalize().is_ok_and(|c| c == real))
     });
     let chosen = on_path.unwrap_or(current).to_string_lossy().into_owned();
-    if chosen.contains("/_npx/") {
-        return Err(io::Error::other("npx runs from a temporary folder. Install first: npm install -g clipboard-guard"));
+    if from_npx(&chosen) {
+        return keep_copy(&real);
     }
     Ok(chosen)
+}
+
+/// npx runs programs from a cache folder that can disappear at any time.
+fn from_npx(path: &str) -> bool {
+    path.contains("/_npx/")
+}
+
+/// Where the copy that hooks run is kept, the same place as with the install script.
+fn kept_path() -> PathBuf {
+    // Hooks run from other folders, so a relative path would break them.
+    let custom = std::env::var_os("CLIPBOARD_GUARD_BIN_DIR").map(PathBuf::from).filter(|p| p.is_absolute());
+    custom.unwrap_or_else(|| home().join(".local/bin")).join(TAG)
+}
+
+/// Copies this program somewhere permanent, unless a newer one is already there.
+fn keep_copy(source: &Path) -> io::Result<String> {
+    let target = kept_path();
+    let installed = std::process::Command::new(&target).arg("--version").output().ok();
+    let installed = installed.as_ref().map(|o| String::from_utf8_lossy(&o.stdout));
+    let newer = installed
+        .as_ref()
+        .and_then(|text| text.trim().strip_prefix("clipboard-guard "))
+        .is_some_and(|version| crate::update::is_newer(version, crate::update::CURRENT));
+    let data = std::fs::read(source)?;
+    if !newer && std::fs::read(&target).ok().as_ref() != Some(&data) {
+        std::fs::create_dir_all(target.parent().expect("parent"))?;
+        let temporary = target.with_file_name(format!(".{TAG}-{}", std::process::id()));
+        let written = std::fs::write(&temporary, &data)
+            .and_then(|()| std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o755)))
+            .and_then(|()| std::fs::rename(&temporary, &target));
+        if let Err(error) = written {
+            let _ = std::fs::remove_file(&temporary);
+            return Err(error);
+        }
+    }
+    Ok(target.to_string_lossy().into_owned())
 }
 
 fn shell_quote(path: &str) -> String {
@@ -230,9 +275,25 @@ fn template(source: &str) -> io::Result<String> {
 }
 
 fn extension(name: &str, install: bool) -> io::Result<String> {
-    let path = config_dir(name).join("extensions/clipboard-guard.ts");
+    let path = plugin_file(name);
     file(&path, if install { Some(template(PI_ADAPTER)?) } else { None })?;
     Ok(path.display().to_string())
+}
+
+/// The file that loads us into pi, omp or opencode.
+fn plugin_file(name: &str) -> PathBuf {
+    let file = if name == "opencode" { "plugins/clipboard-guard.js" } else { "extensions/clipboard-guard.ts" };
+    config_dir(name).join(file)
+}
+
+fn opencode(install: bool) -> io::Result<String> {
+    let path = plugin_file("opencode");
+    file(&path, if install { Some(template(OPENCODE_PLUGIN)?) } else { None })?;
+    Ok(if install {
+        format!("{}\n  Restart opencode. Needs 1.18.29 or later, or any 2.x.", path.display())
+    } else {
+        path.display().to_string()
+    })
 }
 
 fn hermes(install: bool) -> io::Result<String> {
@@ -269,11 +330,7 @@ fn deepseek(install: bool) -> io::Result<String> {
 /// Where the watcher (macOS) or the tray icon (Linux) is set to start at login.
 fn login_item() -> PathBuf {
     if cfg!(target_os = "linux") {
-        std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .unwrap_or_else(|| home().join(".config"))
-            .join("autostart/clipboard-guard.desktop")
+        xdg_config().join("autostart/clipboard-guard.desktop")
     } else {
         home().join(format!("Library/LaunchAgents/{LABEL}.plist"))
     }
@@ -281,7 +338,7 @@ fn login_item() -> PathBuf {
 
 /// Custom config folders, which something started at login may not inherit from your shell.
 fn config_variables() -> impl Iterator<Item = (&'static str, String)> {
-    ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "HERMES_HOME", "CLIPBOARD_GUARD_HOME"]
+    ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "HERMES_HOME", "CLIPBOARD_GUARD_HOME", "XDG_CONFIG_HOME"]
         .into_iter()
         .filter_map(|name| Some((name, std::env::var(name).ok()?)))
 }
@@ -289,7 +346,7 @@ fn config_variables() -> impl Iterator<Item = (&'static str, String)> {
 /// The config folders written into a LaunchAgent.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn remembered_variables(plist: &str) -> Vec<(&'static str, String)> {
-    ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "HERMES_HOME", "CLIPBOARD_GUARD_HOME"]
+    ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "HERMES_HOME", "CLIPBOARD_GUARD_HOME", "XDG_CONFIG_HOME"]
         .into_iter()
         .filter_map(|name| {
             let (_, after) = plist.split_once(&format!("<key>{name}</key><string>"))?;
@@ -412,7 +469,7 @@ fn config_file(name: &str) -> PathBuf {
     match name {
         "claude" => config_dir(name).join("settings.json"),
         "codex" => config_dir(name).join("hooks.json"),
-        "pi" | "omp" => config_dir(name).join("extensions/clipboard-guard.ts"),
+        "pi" | "omp" | "opencode" => plugin_file(name),
         "hermes" => config_dir(name).join("plugins/clipboard-guard/__init__.py"),
         _ => directory().join("deepseek-hooks.json"),
     }
@@ -526,6 +583,7 @@ fn apply(name: &str, install: bool) -> io::Result<String> {
         "claude" => claude(install),
         "codex" => codex(install),
         "pi" | "omp" => extension(name, install),
+        "opencode" => opencode(install),
         "hermes" => hermes(install),
         "deepseek" => deepseek(install),
         "watcher" => watcher(install),
@@ -559,7 +617,7 @@ fn configured(name: &str) -> bool {
     match name {
         "claude" => has_our_hooks(config_dir(name).join("settings.json")),
         "codex" => has_our_hooks(config_dir(name).join("hooks.json")),
-        "pi" | "omp" => config_dir(name).join("extensions/clipboard-guard.ts").exists(),
+        "pi" | "omp" | "opencode" => plugin_file(name).exists(),
         "hermes" => config_dir(name).join("plugins/clipboard-guard/__init__.py").exists(),
         "deepseek" => directory().join("deepseek-hooks.json").exists(),
         _ => login_item().exists(),
@@ -567,7 +625,10 @@ fn configured(name: &str) -> bool {
 }
 
 pub fn run(names: &[&str], install: bool) {
-    let mut names: Vec<&str> = names.iter().copied().filter(|n| *n != "all").collect();
+    let npx = std::env::current_exe().is_ok_and(|exe| from_npx(&exe.to_string_lossy()));
+    // The npx command is the plugin: it adds hooks, and no icon unless "watcher" is named.
+    let hooks_only = npx || names.contains(&"--hooks-only");
+    let mut names: Vec<&str> = names.iter().copied().filter(|n| !["all", "--hooks-only"].contains(n)).collect();
     if names.is_empty() {
         names = HARNESSES
             .into_iter()
@@ -575,7 +636,7 @@ pub fn run(names: &[&str], install: bool) {
             .collect();
         // A Linux server has nowhere to put an icon.
         let desktop = cfg!(target_os = "macos") || (cfg!(target_os = "linux") && graphical_session());
-        if if install { desktop } else { configured("watcher") } {
+        if if install { desktop && !hooks_only } else { configured("watcher") } {
             names.push("watcher");
         }
     }
@@ -591,6 +652,10 @@ pub fn run(names: &[&str], install: bool) {
                 failed = true;
             }
         }
+    }
+    if install && npx && kept_path().exists() {
+        let path = kept_path();
+        println!("\nThe hooks run {}. Keep it until you have uninstalled them.", path.display());
     }
     if failed {
         std::process::exit(1);

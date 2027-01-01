@@ -66,3 +66,90 @@ writeFileSync(join(dir, "protection.json"), '{"on":true}');
 assert.equal((await on.context(secret, ctx)).messages[0].content, `switched ${marker}`);
 holder.stdin.end();
 console.log("adapter: protection switch passed");
+
+// opencode: one file, both plugin APIs.
+async function opencode(binary, file) {
+  const source = readFileSync(join(root, "adapters/opencode.js"), "utf8").replace("__CLIPBOARD_GUARD_BIN__", binary);
+  writeFileSync(join(dir, file), source);
+  const plugin = (await import(pathToFileURL(join(dir, file)).href)).default;
+  const hooks = {};
+  const register = (domain) => ({ hook: async (name, handler) => (hooks[`${domain}.${name}`] = handler) });
+  await plugin.setup({ session: register("session"), tool: register("tool") });
+  return { v2: hooks, v1: await plugin.server() };
+}
+
+const real = await opencode(join(root, "target/release/clipboard-guard"), "ok.mjs");
+
+// opencode 2
+const prompt = { prompt: { text: `use ${key}`, files: [] } };
+await real.v2["session.prompt"](prompt);
+assert.equal(prompt.prompt.text, `use ${marker}`);
+const request = { system: [{ type: "text", text: key }], messages: [
+  { role: "user", content: [{ type: "text", text: key }] },
+  { role: "assistant", content: [{ type: "text", text: key }] },
+] };
+const answer = request.messages[1];
+await real.v2["session.context"](request);
+assert.equal(request.messages[0].content[0].text, marker);
+assert.equal(request.messages[1], answer, "assistant messages are left alone");
+assert.equal(request.system[0].text, marker);
+const done = { status: "completed", result: { content: [{ type: "text", text: key }], output: { text: key } } };
+await real.v2["tool.execute.after"](done);
+assert.ok(!JSON.stringify(done).includes(key));
+assert.throws(() => real.v2["tool.execute.before"]({ tool: "write", input: { content: marker } }), /redaction marker/);
+assert.throws(() => real.v2["tool.execute.before"]({ tool: "patch", input: { patchText: `+${marker}` } }), /redaction marker/);
+real.v2["tool.execute.before"]({ tool: "patch", input: { patchText: ` ${marker}` } });
+
+// opencode 1: its lists and objects are changed in place.
+const part = { type: "text", text: `use ${key}` };
+const parts = [part];
+await real.v1["chat.message"]({}, { parts });
+assert.equal(part.text, `use ${marker}`);
+const history = { messages: [{ info: { role: "user" }, parts: [{ type: "file", content: key }] }] };
+await real.v1["experimental.chat.messages.transform"]({}, history);
+assert.equal(history.messages[0].parts[0].content, marker);
+const output = { title: "t", output: key, metadata: { output: key } };
+await real.v1["tool.execute.after"]({}, output);
+assert.deepEqual(output, { title: "t", output: marker, metadata: { output: marker } });
+await assert.rejects(real.v1["tool.execute.before"]({ tool: "edit" }, { args: { newString: marker } }), /redaction marker/);
+
+// If the binary cannot run, nothing gets through.
+const down = await opencode("/nonexistent", "broken.mjs");
+const held2 = { system: [], messages: [{ role: "user", content: [{ type: "text", text: key }] }] };
+await down.v2["session.context"](held2);
+assert.ok(!JSON.stringify(held2).includes(key));
+assert.equal(held2.messages[0].content[0].type, "text", "the request keeps its shape");
+const heldPart = { type: "text", text: key };
+await down.v1["chat.message"]({}, { parts: [heldPart] });
+assert.ok(!heldPart.text.includes(key));
+// Tool calls live on assistant messages; the rest of such a message is signed and stays as it is.
+const text = { type: "text", text: key };
+const old = { info: { role: "assistant" }, parts: [text, { type: "tool", state: { status: "error", input: {}, error: key } }] };
+await real.v1["experimental.chat.messages.transform"]({}, { messages: [old] });
+assert.equal(old.parts[1].state.error, marker);
+assert.equal(text.text, key);
+const provider = { system: [], messages: [{ role: "assistant", content: [{ ...text }, { type: "tool-result", result: { type: "text", value: key } }] }] };
+await real.v2["session.context"](provider);
+assert.equal(provider.messages[0].content[1].result.value, marker);
+assert.equal(provider.messages[0].content[0].text, key);
+
+// Errors and URLs keep their text where Object.keys does not look.
+class ToolError extends Error {}
+const errored = { status: "error", error: new ToolError(`bad ${key}`, { cause: new Error(key) }) };
+await real.v2["tool.execute.after"](errored);
+assert.ok(errored.error instanceof ToolError);
+for (const seen of [errored.error.message, errored.error.stack, errored.error.cause.message]) assert.ok(!seen.includes(key));
+const linked = { status: "completed", result: { metadata: { url: new URL(`https://x.test/?k=${key}`) } } };
+await real.v2["tool.execute.after"](linked);
+assert.ok(!String(linked.result.metadata.url).includes(key));
+
+// Without a scanner, data is withheld whatever its key is called.
+const hidden = { status: "completed", result: { metadata: { name: key, id: key, type: key } } };
+await down.v2["tool.execute.after"](hidden);
+assert.ok(!JSON.stringify(hidden).includes(key));
+const odd = { status: "completed", result: { output: { [key]: 1, card: 4111111111111111 }, metadata: { url: new URL("https://x.test") },
+  content: [{ type: "text", text: key }] } };
+await down.v2["tool.execute.after"](odd);
+assert.ok(!/AKIA|4111/.test(JSON.stringify(odd)));
+assert.equal(odd.result.content[0].type, "text");
+console.log("adapter: opencode checks passed");

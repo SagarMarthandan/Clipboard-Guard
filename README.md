@@ -6,15 +6,30 @@ Scanning is local: no LLM, no network. The same text and rules always give the s
 
 **[Install](#install)** · [What it detects](#what-it-detects) · [Menu](#menu-bar-and-tray-icon) · [Updates](#updates) · [Security](#security) · [Changelog](CHANGELOG.md)
 
-## New in 2.2
+## New in 2.3
 
-- Around 20 more key formats, among them Perplexity, Figma, Atlassian, Docker, Vault, Terraform and Resend.
-- Secrets given without `=` or `:`, as in `--password X`, `curl -u user:X`, a registry login or a session cookie.
-- The macOS menu bar icon no longer disappears after an update.
+- OpenCode support, for both 1.x and 2.x.
+- A [plugin-only install](#plugin-only-hooks-no-icon) with no icon and no clipboard warning.
 
 Everything else, version by version, is in the [changelog](CHANGELOG.md).
 
 ## Install
+
+### Plugin only (hooks, no icon)
+
+For just the protection inside your AI tools, with no menu bar or tray icon and no clipboard warning:
+
+```sh
+npx clipboard-guard@latest install          # every tool found on this machine
+npx clipboard-guard@latest install opencode # or only what you name
+
+# or without Node
+curl -fsSL https://raw.githubusercontent.com/SagarMarthandan/Clipboard-Guard/main/install.sh | sh -s -- hooks
+```
+
+Both put the program in `~/.local/bin`, which the hooks then run. Remove everything with `npx clipboard-guard@latest uninstall`, or `~/.local/bin/clipboard-guard uninstall`.
+
+The same setup covers the terminal and the desktop apps that read the same settings: the Code tab of Claude Desktop (local sessions), the Codex app and OpenCode Desktop. The desktop apps have **not been tested** yet. Claude's ordinary chat, cloud sessions and SSH sessions on other machines are not covered.
 
 ### macOS app
 
@@ -53,6 +68,7 @@ Then set up your harnesses:
 ```sh
 clipboard-guard install            # everything found on this machine
 clipboard-guard install claude pi  # or only what you name
+clipboard-guard install --hooks-only  # no menu bar or tray icon
 clipboard-guard status
 ```
 
@@ -75,10 +91,11 @@ Restart open harness sessions afterwards. If you are told that the Codex hooks c
 | Codex | Blocked | Redacted | Read by a tool, then redacted | Trust the hooks once with `/hooks`, or they do not run. It continues if a hook fails |
 | pi | Blocked | Redacted | Redacted | |
 | omp | Blocked | Redacted | Redacted | With `omp -p` the prompt is redacted, not blocked |
+| opencode (1.18.29+ and 2.x) | Redacted, not blocked | Redacted | Redacted | On 1.x, opencode's own database can keep a running command's output |
 | Hermes *(experimental)* | **Not covered** in the terminal; skipped on messaging platforms | Redacted | Not tested | Run `hermes plugins enable clipboard-guard` |
 | DeepSeek Harness *(experimental)* | Blocked | Redacted | Not tested | Add the printed snippet to its config. It continues if a hook fails |
 
-Claude Code, Codex, pi and omp were tested with a real model. **Hermes and DeepSeek Harness have never been run against the real programs**; their adapters follow the documentation.
+Claude Code, Codex, pi and omp were tested with a real model. opencode 1.19.6 and 2.7.0 were tested against a stand-in model server, in the terminal. opencode keeps the full output of shell commands in its own data folder, which no plugin can change. **Hermes and DeepSeek Harness have never been run against the real programs**; their adapters follow the documentation.
 
 In Claude Code, Codex and the others, a secret you type can still be saved in local history even when it is blocked. Shell commands you run yourself with `!` are only covered in pi and omp.
 
