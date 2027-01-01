@@ -16,7 +16,7 @@ fn parse(version: &str) -> Option<[u64; 3]> {
 }
 
 /// Only strictly newer versions are offered, so an update can never downgrade.
-fn is_newer(candidate: &str, current: &str) -> bool {
+pub fn is_newer(candidate: &str, current: &str) -> bool {
     matches!((parse(candidate), parse(current)), (Some(a), Some(b)) if a > b)
 }
 

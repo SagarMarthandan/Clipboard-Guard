@@ -2,6 +2,17 @@
 
 All notable changes to Clipboard Guard, newest first. Versions follow [semantic versioning](https://semver.org).
 
+## [2.3.0] - 2027-01-01
+
+### Added
+
+- opencode support, for both 1.x and 2.x: `clipboard-guard install opencode`.
+- Plugin-only install: `npx clipboard-guard install`, `install.sh` with `hooks`, or `clipboard-guard install --hooks-only`. No icon and no clipboard warning.
+
+### Fixed
+
+- Linux tray: updated the D-Bus library (zbus 6.12.0) for RUSTSEC-2026-0740 and RUSTSEC-2026-0752.
+
 ## [2.2.0] - 2026-12-28
 
 ### Read before upgrading
@@ -127,6 +138,7 @@ First release.
 - `install`, `uninstall`, `status`, `pause`, `allow`, `counts` and `scan` commands.
 - Install script, Cargo and Homebrew installation on macOS and Linux.
 
+[2.3.0]: https://github.com/SagarMarthandan/Clipboard-Guard/releases/tag/v2.3.0
 [2.2.0]: https://github.com/SagarMarthandan/Clipboard-Guard/releases/tag/v2.2.0
 [2.1.1]: https://github.com/SagarMarthandan/Clipboard-Guard/releases/tag/v2.1.1
 [2.1.0]: https://github.com/SagarMarthandan/Clipboard-Guard/releases/tag/v2.1.0
